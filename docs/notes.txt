@@ -1,0 +1,15 @@
+Changement de regle :
+    pion -> facile car 1 seul cas a traiter
+    tour facile mouvement sur une meme ligne
+
+
+    Boucle : deux facon possibles d'arriver a la meme case
+
+
+Problems :
+    Probleme modulo mouvvement des tours
+    => en pasant par la gauche -7 mod 3 renvoie -1 au lieu de 1 ce qui change la ligne de la tour 
+    solution => ((x % n) + n) % n
+
+Trucs interessants :
+    gcc -O2 -> optimisation du code -> tourne plus vite 
