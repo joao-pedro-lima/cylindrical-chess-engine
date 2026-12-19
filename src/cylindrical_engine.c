@@ -1,7 +1,3 @@
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L   // clock_gettime (POSIX wall clock)
-#endif
-
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -9,9 +5,10 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
-#ifdef _WIN32
-#include <windows.h>   // QueryPerformanceCounter (wall clock)
-#endif
+
+#include "core/types.h"
+#include "core/util.h"
+#include "core/zobrist.h"
 
 
 /* -----------------------------------------------------------------------
@@ -19,14 +16,7 @@
  * ----------------------------------------------------------------------- */
 
 #define TT_SIZE        1048576   // 2^20 entries — good memory/performance trade-off
-#define EMPTY          '.'
 #define INF_SCORE      1000000
-#define MAX_DEPTH 100
-#define MAX_MOVES      256
-
-#define SQUARE(row, col)  ((row) * 8 + (col))
-#define ROW_OF(index)     ((index) / 8)
-#define COL_OF(index)     ((index) % 8)
 
 int PST_PAWN[64] = {
      0,  0,  0,  0,  0,  0,  0,  0,
@@ -117,24 +107,6 @@ int PST_KING_ENDGAME[64] = {
 // Kind of bound stored in the TT
 typedef enum { EXACT, LOWER_BOUND, UPPER_BOUND } BoundType;
 
-// Everything needed to undo a move (make/unmake)
-typedef struct {
-    char captured_piece;
-    int  castle_white_kingside;
-    int  castle_white_queenside;
-    int  castle_black_kingside;
-    int  castle_black_queenside;
-    int  white_king_sq;
-    int  black_king_sq;
-    int  material_score;
-    int  castle_rook_from;
-    int  castle_rook_to;
-    char castle_rook_piece;
-    int prev_en_passant_sq;       // En passant square before the move (-1 if not available)
-    int ep_captured_pawn_sq;    // Square of the pawn captured en passant (if applicable)
-    uint64_t hash;   // snapshot for O(1) restore
-} Undo;
-
 typedef struct {
     uint64_t  zobrist_key;
     int       depth;
@@ -143,31 +115,6 @@ typedef struct {
     int       move_from;
     int       move_to;
 } TTEntry;
-
-typedef struct {
-    char     board[64];
-    int      side_to_move;
-    int      castle_white_kingside;
-    int      castle_white_queenside;
-    int      castle_black_kingside;
-    int      castle_black_queenside;
-    int      white_king_sq;
-    int      black_king_sq;
-    int      material_score;
-    int      en_passant_sq;
-    uint64_t hash;
-} GameState;
-
-typedef struct {
-    int  from;
-    int  to;
-    char promotion;  // 'Q', 'R', 'B', 'N' or '\0'
-} Move;
-
-typedef struct {
-    Move moves[MAX_MOVES];
-    int  count;
-} MoveList;
 
 typedef struct {
     Move killer_moves[MAX_DEPTH][2];
@@ -180,11 +127,6 @@ typedef struct {
  * ----------------------------------------------------------------------- */
 
 TTEntry transposition_table[TT_SIZE];
-
-uint64_t zobrist_pieces[12][64];
-uint64_t zobrist_castling[4];
-uint64_t zobrist_white_to_move;
-uint64_t zobrist_en_passant[8];
 
 int lmr_table[MAX_DEPTH][MAX_MOVES];
 
@@ -200,34 +142,8 @@ void init_lmr() {
 }
 
 /* -----------------------------------------------------------------------
- * Basic utilities
+ * Piece values (variant-specific: cylindrical tuning)
  * ----------------------------------------------------------------------- */
-
-uint64_t rand64() {
-    return ((uint64_t)rand() << 45) ^ ((uint64_t)rand() << 30)
-         ^ ((uint64_t)rand() << 15) ^ rand();
-}
-
-char to_lower(char c) {
-    if (c >= 'A' && c <= 'Z') return c + ('a' - 'A');
-    return c;
-}
-
-char to_upper(char c) {
-    if (c >= 'a' && c <= 'z') return c - ('a' - 'A');
-    return c;
-}
-
-bool is_upper(char c) {
-    return (c >= 'A' && c <= 'Z');
-}
-
-// 0 = white, 1 = black, -1 = empty
-int piece_color(char piece) {
-    if (piece >= 'A' && piece <= 'Z') return 0;
-    if (piece >= 'a' && piece <= 'z') return 1;
-    return -1;
-}
 
 int piece_value(char piece) {
     switch(piece) {
@@ -239,87 +155,13 @@ int piece_value(char piece) {
     }
 }
 
-int piece_index(char piece) {
-    switch(piece) {
-        case 'P': return 0; case 'N': return 1; case 'B': return 2;
-        case 'R': return 3; case 'Q': return 4; case 'K': return 5;
-        case 'p': return 6; case 'n': return 7; case 'b': return 8;
-        case 'r': return 9; case 'q': return 10; case 'k': return 11;
-        default:  return -1;
-    }
-}
-
-char* move_to_string(Move move, char* buffer) {
-    buffer[0] = 'a' + COL_OF(move.from);
-    buffer[1] = '8' - ROW_OF(move.from);
-    buffer[2] = 'a' + COL_OF(move.to);
-    buffer[3] = '8' - ROW_OF(move.to);
-    if (move.promotion) {
-        buffer[4] = move.promotion;
-        buffer[5] = '\0';
-    } else {
-        buffer[4] = '\0';
-    }
-    return buffer;
-}
-
-Move string_to_move(char notation[5]) {
-    Move move;
-    move.from = SQUARE('8' - notation[1], notation[0] - 'a');
-    move.to     = SQUARE('8' - notation[3], notation[2] - 'a');
-    move.promotion = (notation[4] != '\0') ? notation[4] : '\0';
-    return move;
-}
-
-
-/* -----------------------------------------------------------------------
- * Zobrist hashing
- *
- * Idea: assign a random 64-bit key to each (piece, square) pair.
- * The position hash = XOR of all active keys.
- * Updated incrementally in O(1) on every move (XOR is self-inverse).
- * ----------------------------------------------------------------------- */
-
-void init_zobrist() {
-    memset(transposition_table, 0, sizeof(transposition_table));
-    srand(12345);  // fixed seed → reproducible games
-
-    for (int type = 0; type < 12; type++)
-        for (int sq_index = 0; sq_index < 64; sq_index++)
-            zobrist_pieces[type][sq_index] = rand64();
-
-    for (int i = 0; i < 4; i++)
-        zobrist_castling[i] = rand64();
-
-    zobrist_white_to_move = rand64();
-    for (int col = 0; col < 8; col++)
-        zobrist_en_passant[col] = rand64();
-}
-
-// Full computation from scratch (only used at init)
-uint64_t compute_hash(GameState* state) {
-    uint64_t hash = 0;
-
-    for (int sq_index = 0; sq_index < 64; sq_index++) {
-        int idx = piece_index(state->board[sq_index]);
-        if (idx >= 0) hash ^= zobrist_pieces[idx][sq_index];
-    }
-
-    // Castling rights and side to move are part of the position
-    if (state->castle_white_kingside) hash ^= zobrist_castling[0];
-    if (state->castle_white_queenside) hash ^= zobrist_castling[1];
-    if (state->castle_black_kingside) hash ^= zobrist_castling[2];
-    if (state->castle_black_queenside) hash ^= zobrist_castling[3];
-
-    if (state->side_to_move == 0) hash ^= zobrist_white_to_move;
-    if (state->en_passant_sq != -1) hash ^= zobrist_en_passant[COL_OF(state->en_passant_sq)];
-    
-    return hash;
-}
-
 /* -----------------------------------------------------------------------
  * Transposition table
  * ----------------------------------------------------------------------- */
+
+void tt_clear(void) {
+    memset(transposition_table, 0, sizeof(transposition_table));
+}
 
 bool tt_probe(uint64_t key, int depth, int alpha, int beta, int* found_score, Move* best_move){
     TTEntry entry = transposition_table[key % TT_SIZE];
@@ -1417,19 +1259,6 @@ static long long g_start_ms  = 0;
 static long long g_limit_ms = 0;
 static long long g_nodes     = 0;
 
-long long current_time_ms() {
-#ifdef _WIN32
-    LARGE_INTEGER frequency, counter;
-    QueryPerformanceFrequency(&frequency);
-    QueryPerformanceCounter(&counter);
-    return (long long)(counter.QuadPart * 1000 / frequency.QuadPart);
-#else
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-#endif
-}
-
 int quiescence_uci(GameState* state, int alpha, int beta,int depth) {
     // Hard stop — respect the UCI time limit
     if (g_stop) return 0;
@@ -1671,13 +1500,14 @@ void handle_uci() {
 
 void handle_isready() {
     init_zobrist();
+    tt_clear();
     printf("readyok\n");
     fflush(stdout);
 }
 
 void handle_ucinewgame() {
     init_game(&g_state);
-    memset(transposition_table, 0, sizeof(transposition_table));
+    tt_clear();
 }
 
 void handle_position(const char* line) {
@@ -1882,6 +1712,7 @@ void perft_divide(char* fen, int max_depth) {
 /*
 int main() {
     init_zobrist();
+    tt_clear();
 
     // Example: perft from the standard starting position
     // perft_divide("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 1 1", 6);
@@ -1896,6 +1727,7 @@ int main() {
 int main() {
     // Print hash of initial position to verify consistency
     init_zobrist();
+    tt_clear();
     uci_loop();
     return 0;
 }
