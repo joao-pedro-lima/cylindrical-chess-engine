@@ -7,129 +7,129 @@
 #include <windows.h>
 
 // ======================================================================================================================================
-// CONSTANTES ET MACROS
+// CONSTANTS AND MACROS
 // ======================================================================================================================================
 
-#define TAILLE_TT    1048576   // 2^20 entrées dans la table de transposition
-#define VIDE         '.'       // Case vide sur le plateau
-#define INFINI       1000000   // Score "infini" pour les bornes alpha-beta
-#define PROFONDEUR_MAX 100     // Profondeur maximale de recherche
-#define MAX_COUPS    256       // Nombre maximum de coups légaux dans une position
+#define TT_SIZE      1048576   // 2^20 entries in the transposition table
+#define EMPTY        '.'       // Empty square on the board
+#define INF_SCORE    1000000   // "Infinite" score for the alpha-beta bounds
+#define MAX_DEPTH 100          // Maximum search depth
+#define MAX_MOVES    256       // Maximum number of legal moves in a position
 
-// Conversion entre coordonnées (ligne/colonne) et index linéaire 0-63
-#define CASE(ligne, col)  ((ligne) * 8 + (col))
-#define LIGNE(index)      ((index) / 8)
-#define COLONNE(index)    ((index) % 8)
+// Conversion between (row/column) coordinates and linear index 0-63
+#define SQUARE(row, col)  ((row) * 8 + (col))
+#define ROW_OF(index)     ((index) / 8)
+#define COL_OF(index)     ((index) % 8)
 
 // ======================================================================================================================================
-// STRUCTURES DE DONNÉES
+// DATA STRUCTURES
 // ======================================================================================================================================
 
-// Type d'entrée dans la table de transposition :
-// EXACT    = score exact trouvé
-// BORNE_INF = score minimal garanti (cutoff beta)
-// BORNE_SUP = score maximal garanti (cutoff alpha)
-typedef enum { EXACT, BORNE_INF, BORNE_SUP } TypeBorne;
+// Kind of transposition table entry:
+// EXACT    = exact score found
+// LOWER_BOUND = guaranteed minimum score (beta cutoff)
+// UPPER_BOUND = guaranteed maximum score (alpha cutoff)
+typedef enum { EXACT, LOWER_BOUND, UPPER_BOUND } BoundType;
 
-// Tout ce qu'il faut sauvegarder pour pouvoir annuler un coup
+// Everything that must be saved to be able to undo a move
 typedef struct {
-    char piece_capturee;          // Pièce prise (VIDE si coup silencieux)
-    int  roque_blanc_petit;       // Droits de roque avant le coup
-    int  roque_blanc_grand;
-    int  roque_noir_petit;
-    int  roque_noir_grand;
-    int  pos_roi_blanc;           // Position des rois avant le coup
-    int  pos_roi_noir;
-    int  score_materiel;          // Score matériel avant le coup
-    int  case_depart_tour_roque;  // Cases de la tour déplacée lors d'un roque (-1 si pas de roque)
-    int  case_arrivee_tour_roque;
-    char piece_tour_roque;        // Valeur de la tour déplacée
-    int case_en_passant_avant;    // Case d'en passant avant le coup (-1 si non disponible)
-    int case_pion_cap_ep;       // Case du pion capturé en passant (si applicable)
-    uint64_t hash;                // Hash Zobrist avant le coup (pour restauration O(1))
-} Historique;
+    char captured_piece;          // Captured piece (EMPTY for a quiet move)
+    int  castle_white_kingside;   // Castling rights before the move
+    int  castle_white_queenside;
+    int  castle_black_kingside;
+    int  castle_black_queenside;
+    int  white_king_sq;           // King positions before the move
+    int  black_king_sq;
+    int  material_score;          // Material score before the move
+    int  castle_rook_from;        // Squares of the rook moved by castling (-1 if not castling)
+    int  castle_rook_to;
+    char castle_rook_piece;       // Value of the moved rook
+    int prev_en_passant_sq;       // En passant square before the move (-1 if not available)
+    int ep_captured_pawn_sq;    // Square of the pawn captured en passant (if applicable)
+    uint64_t hash;                // Zobrist hash before the move (for O(1) restore)
+} Undo;
 
-// Une entrée dans la table de transposition (cache des positions déjà analysées)
+// A transposition table entry (cache of already searched positions)
 typedef struct {
-    uint64_t cle_zobrist;  // Clé Zobrist pour détecter les collisions
-    int      profondeur;   // Profondeur à laquelle ce score a été calculé
+    uint64_t zobrist_key;  // Zobrist key to detect collisions
+    int      depth;        // Depth at which this score was computed
     int      score;
-    TypeBorne type_borne;
-    int      coup_depuis;  // Meilleur coup trouvé (case de départ...)
-    int      coup_vers;    // ...et case d'arrivée)
-} EntreeTT;
+    BoundType bound_type;
+    int      move_from;    // Best move found (origin square...)
+    int      move_to;      // ...and destination square)
+} TTEntry;
 
-// État complet du jeu à un instant donné
+// Full game state at a given moment
 typedef struct {
-    char     plateau[64];         // Pièces sur les 64 cases
-    int      trait;               // Qui doit jouer : 0 = blancs, 1 = noirs
-    int      roque_blanc_petit;   // Droits de roque encore disponibles
-    int      roque_blanc_grand;
-    int      roque_noir_petit;
-    int      roque_noir_grand;
-    int      pos_roi_blanc;       // Cache des positions des rois (évite de scanner tout le plateau)
-    int      pos_roi_noir;
-    int      score_materiel;      // Somme des valeurs de pièces (mis à jour à chaque coup)
-    int      case_en_passant;         // Case cible pour la prise en passant (-1 si non disponible)
-    uint64_t hash;                // Hash Zobrist courant (mis à jour incrémentalement)
-} Etat;
+    char     board[64];           // Pieces on the 64 squares
+    int      side_to_move;        // Side to move: 0 = white, 1 = black
+    int      castle_white_kingside; // Castling rights still available
+    int      castle_white_queenside;
+    int      castle_black_kingside;
+    int      castle_black_queenside;
+    int      white_king_sq;       // Cached king positions (avoids scanning the whole board)
+    int      black_king_sq;
+    int      material_score;      // Sum of piece values (updated on every move)
+    int      en_passant_sq;           // Target square for en passant capture (-1 if not available)
+    uint64_t hash;                // Current Zobrist hash (updated incrementally)
+} GameState;
 
-// Un coup : case de départ et case d'arrivée
+// A move: origin square and destination square
 typedef struct {
-    int depuis;
-    int vers;
-    char promotion;  // 'Q', 'R', 'B', 'N' ou '\0'
-} Coup;
+    int from;
+    int to;
+    char promotion;  // 'Q', 'R', 'B', 'N' or '\0'
+} Move;
 
-// Liste de coups générés pour une position
+// List of moves generated for a position
 typedef struct {
-    Coup coups[MAX_COUPS];
-    int  nombre;
-} ListeCoups;
+    Move moves[MAX_MOVES];
+    int  count;
+} MoveList;
 
-// Heuristiques pour trier les coups et accélérer la recherche
+// Heuristics to order moves and speed up the search
 typedef struct {
-    Coup coups_tueurs[PROFONDEUR_MAX][2]; // Coups qui ont causé une coupure beta récemment
-    int  historique[64][64];              // Score cumulatif d'efficacité de chaque coup
-} InfoRecherche;
+    Move killer_moves[MAX_DEPTH][2]; // Moves that recently caused a beta cutoff
+    int  history[64][64];                 // Cumulative effectiveness score of each move
+} SearchInfo;
 
 // ======================================================================================================================================
-// VARIABLES GLOBALES
+// GLOBAL VARIABLES
 // ======================================================================================================================================
 
-EntreeTT table_transposition[TAILLE_TT];
-uint64_t zobrist_pieces[12][64];  // Une clé aléatoire par (type de pièce × case)
-uint64_t zobrist_roque[4];        // Une clé par droit de roque (petit/grand × blanc/noir)
-uint64_t zobrist_trait_blanc;     // Clé XORée quand c'est aux blancs de jouer
-uint64_t zobrist_en_passant[8];      // Une clé par colonne d'en passant possible (0-7), XORée si la case d'en passant est active
+TTEntry transposition_table[TT_SIZE];
+uint64_t zobrist_pieces[12][64];  // One random key per (piece type × square)
+uint64_t zobrist_castling[4];     // One key per castling right (kingside/queenside × white/black)
+uint64_t zobrist_white_to_move;   // Key XORed in when it is white to move
+uint64_t zobrist_en_passant[8];      // One key per possible en passant file (0-7), XORed in if the en passant square is active
 
 // ======================================================================================================================================
-// UTILITAIRES
+// UTILITIES
 // ======================================================================================================================================
 
-char minuscule(char c) {
+char to_lower(char c) {
     if (c >= 'A' && c <= 'Z') return c + ('a' - 'A');
     return c;
 }
 
-char majuscule(char c) {
+char to_upper(char c) {
     if (c >= 'a' && c <= 'z') return c - ('a' - 'A');
     return c;
 }
 
-bool est_majuscule(char c) {
+bool is_upper(char c) {
     return (c >= 'A' && c <= 'Z');
 }
 
-// Retourne la couleur d'une pièce : 0 = blanc, 1 = noir, -1 = case vide
-int couleur_piece(char piece) {
-    if (piece >= 'A' && piece <= 'Z') return 0; // Majuscules = blancs
-    if (piece >= 'a' && piece <= 'z') return 1; // Minuscules = noirs
+// Returns the color of a piece: 0 = white, 1 = black, -1 = empty square
+int piece_color(char piece) {
+    if (piece >= 'A' && piece <= 'Z') return 0; // Uppercase = white
+    if (piece >= 'a' && piece <= 'z') return 1; // Lowercase = black
     return -1;
 }
 
-// Valeur centipawn d'une pièce (positive pour les blancs, négative pour les noirs)
-int valeur_piece(char piece) {
+// Centipawn value of a piece (positive for white, negative for black)
+int piece_value(char piece) {
     switch(piece) {
         case 'P': return  100;  case 'N': return  325;  case 'B': return  400;
         case 'R': return  500;  case 'Q': return  1100;  case 'K': return  20000;
@@ -139,8 +139,8 @@ int valeur_piece(char piece) {
     }
 }
 
-// Indice de la pièce dans le tableau Zobrist (0-11)
-int indice_piece(char piece) {
+// Index of the piece in the Zobrist table (0-11)
+int piece_index(char piece) {
     switch(piece) {
         case 'P': return 0; case 'N': return 1; case 'B': return 2;
         case 'R': return 3; case 'Q': return 4; case 'K': return 5;
@@ -150,137 +150,137 @@ int indice_piece(char piece) {
     }
 }
 
-// Convertit un coup en notation algébrique (ex: e2e4)
-char* coup_en_chaine(Coup coup, char* tampon) {
-    tampon[0] = 'a' + COLONNE(coup.depuis);
-    tampon[1] = '8' - LIGNE(coup.depuis);
-    tampon[2] = 'a' + COLONNE(coup.vers);
-    tampon[3] = '8' - LIGNE(coup.vers);
-    if (coup.promotion) {
-        tampon[4] = coup.promotion;
-        tampon[5] = '\0';
+// Converts a move to algebraic notation (e.g. e2e4)
+char* move_to_string(Move move, char* buffer) {
+    buffer[0] = 'a' + COL_OF(move.from);
+    buffer[1] = '8' - ROW_OF(move.from);
+    buffer[2] = 'a' + COL_OF(move.to);
+    buffer[3] = '8' - ROW_OF(move.to);
+    if (move.promotion) {
+        buffer[4] = move.promotion;
+        buffer[5] = '\0';
     } else {
-        tampon[4] = '\0';
+        buffer[4] = '\0';
     }
-    return tampon;
+    return buffer;
 }
 
-// Convertit une saisie texte (ex: "e2e4") en structure Coup
-Coup chaine_en_coup(char notation[5]) {
-    Coup coup;
-    coup.depuis = CASE('8' - notation[1], notation[0] - 'a');
-    coup.vers   = CASE('8' - notation[3], notation[2] - 'a');
-    coup.promotion = (notation[4] != '\0') ? notation[4] : '\0';
-    return coup;
+// Converts a text input (e.g. "e2e4") into a Move struct
+Move string_to_move(char notation[5]) {
+    Move move;
+    move.from = SQUARE('8' - notation[1], notation[0] - 'a');
+    move.to     = SQUARE('8' - notation[3], notation[2] - 'a');
+    move.promotion = (notation[4] != '\0') ? notation[4] : '\0';
+    return move;
 }
 
 // ======================================================================================================================================
-// HASHING ZOBRIST
+// ZOBRIST HASHING
 // ======================================================================================================================================
 
-// Initialise toutes les clés aléatoires et vide la table de transposition
+// Initializes all random keys and clears the transposition table
 void init_zobrist() {
-    memset(table_transposition, 0, sizeof(table_transposition));
-    srand(12345); // Seed fixe pour des parties reproductibles
+    memset(transposition_table, 0, sizeof(transposition_table));
+    srand(12345); // Fixed seed for reproducible games
 
     for (int type = 0; type < 12; type++)
-        for (int case_idx = 0; case_idx < 64; case_idx++)
-            zobrist_pieces[type][case_idx] = ((uint64_t)rand() << 32) | rand();
+        for (int sq_index = 0; sq_index < 64; sq_index++)
+            zobrist_pieces[type][sq_index] = ((uint64_t)rand() << 32) | rand();
 
     for (int i = 0; i < 4; i++)
-        zobrist_roque[i] = ((uint64_t)rand() << 32) | rand();
+        zobrist_castling[i] = ((uint64_t)rand() << 32) | rand();
 
-    zobrist_trait_blanc = ((uint64_t)rand() << 32) | rand();
+    zobrist_white_to_move = ((uint64_t)rand() << 32) | rand();
     for (int col = 0; col < 8; col++)
         zobrist_en_passant[col] = ((uint64_t)rand() << 32) | rand();
 }
 
-// Calcule le hash Zobrist depuis zéro (utilisé seulement à l'initialisation).
-// Pendant la recherche, le hash est mis à jour incrémentalement dans jouer_coup().
-uint64_t calculer_hash(Etat* etat) {
+// Computes the Zobrist hash from scratch (only used at initialization).
+// During search, the hash is updated incrementally in make_move().
+uint64_t compute_hash(GameState* state) {
     uint64_t hash = 0;
 
-    // XOR de chaque pièce présente sur le plateau
-    for (int case_idx = 0; case_idx < 64; case_idx++) {
-        int idx = indice_piece(etat->plateau[case_idx]);
-        if (idx >= 0) hash ^= zobrist_pieces[idx][case_idx];
+    // XOR of every piece on the board
+    for (int sq_index = 0; sq_index < 64; sq_index++) {
+        int idx = piece_index(state->board[sq_index]);
+        if (idx >= 0) hash ^= zobrist_pieces[idx][sq_index];
     }
 
-    // Les droits de roque font partie de la position : deux positions identiques
-    // mais avec des droits de roque différents doivent avoir des hash différents
-    if (etat->roque_blanc_petit) hash ^= zobrist_roque[0];
-    if (etat->roque_blanc_grand) hash ^= zobrist_roque[1];
-    if (etat->roque_noir_petit)  hash ^= zobrist_roque[2];
-    if (etat->roque_noir_grand)  hash ^= zobrist_roque[3];
+    // Castling rights are part of the position: two identical positions
+    // with different castling rights must have different hashes
+    if (state->castle_white_kingside) hash ^= zobrist_castling[0];
+    if (state->castle_white_queenside) hash ^= zobrist_castling[1];
+    if (state->castle_black_kingside) hash ^= zobrist_castling[2];
+    if (state->castle_black_queenside) hash ^= zobrist_castling[3];
 
-    // Le trait (qui joue) fait aussi partie de la position
-    if (etat->trait == 0) hash ^= zobrist_trait_blanc;
-    if (etat->case_en_passant != -1) hash ^= zobrist_en_passant[COLONNE(etat->case_en_passant)];
+    // The side to move is also part of the position
+    if (state->side_to_move == 0) hash ^= zobrist_white_to_move;
+    if (state->en_passant_sq != -1) hash ^= zobrist_en_passant[COL_OF(state->en_passant_sq)];
 
     return hash;
 }
 
 // ======================================================================================================================================
-// TABLE DE TRANSPOSITION
+// TRANSPOSITION TABLE
 // ======================================================================================================================================
 
-// Cherche une position dans le cache. Retourne true si on peut réutiliser le score.
-bool tt_chercher(uint64_t cle, int profondeur, int alpha, int beta, int* score_trouve, Coup* meilleur_coup) {
-    EntreeTT entree = table_transposition[cle % TAILLE_TT];
+// Looks up a position in the cache. Returns true if the score can be reused.
+bool tt_probe(uint64_t key, int depth, int alpha, int beta, int* found_score, Move* best_move) {
+    TTEntry entry = transposition_table[key % TT_SIZE];
 
-    // Vérifie que c'est bien la même position (pas une collision) et que
-    // la profondeur d'analyse est suffisante pour être réutilisable
-    if (entree.cle_zobrist == cle && entree.profondeur >= profondeur) {
+    // Checks that this really is the same position (not a collision) and that
+    // the search depth is sufficient for it to be reused
+    if (entry.zobrist_key == key && entry.depth >= depth) {
 
-        // Récupère le meilleur coup connu pour guider le tri (même si le score n'est pas réutilisable)
-        if (entree.coup_depuis >= 0) {
-            meilleur_coup->depuis = entree.coup_depuis;
-            meilleur_coup->vers   = entree.coup_vers;
+        // Retrieves the best known move to guide ordering (even if the score is not reusable)
+        if (entry.move_from >= 0) {
+            best_move->from = entry.move_from;
+            best_move->to         = entry.move_to;
         }
 
-        // Score exact : on peut le retourner directement
-        if (entree.type_borne == EXACT) {
-            *score_trouve = entree.score;
+        // Exact score: can be returned directly
+        if (entry.bound_type == EXACT) {
+            *found_score = entry.score;
             return true;
         }
-        // Borne inférieure : si même le score minimal dépasse beta, coupure garantie
-        if (entree.type_borne == BORNE_INF && entree.score >= beta) {
-            *score_trouve = entree.score;
+        // Lower bound: if even the minimum score exceeds beta, cutoff is guaranteed
+        if (entry.bound_type == LOWER_BOUND && entry.score >= beta) {
+            *found_score = entry.score;
             return true;
         }
-        // Borne supérieure : si même le score maximal ne dépasse pas alpha, coupure garantie
-        if (entree.type_borne == BORNE_SUP && entree.score <= alpha) {
-            *score_trouve = entree.score;
+        // Upper bound: if even the maximum score does not exceed alpha, cutoff is guaranteed
+        if (entry.bound_type == UPPER_BOUND && entry.score <= alpha) {
+            *found_score = entry.score;
             return true;
         }
     }
     return false;
 }
 
-// Stocke le résultat d'une analyse dans le cache
-void tt_stocker(uint64_t cle, int profondeur, int score,TypeBorne type_borne, Coup meilleur_coup) {
-    int index = cle % TAILLE_TT;
-    EntreeTT* entree = &table_transposition[index];
+// Stores the result of a search in the cache
+void tt_store(uint64_t key, int depth, int score,BoundType bound_type, Move best_move) {
+    int index = key % TT_SIZE;
+    TTEntry* entry = &transposition_table[index];
 
-    // On remplace seulement si la case est vide, c'est la même position,
-    // ou si la nouvelle analyse est plus profonde (donc plus fiable)
-    if (entree->cle_zobrist == 0 || entree->cle_zobrist == cle || profondeur >= entree->profondeur) {
-        entree->cle_zobrist = cle;
-        entree->profondeur  = profondeur;
-        entree->score       = score;
-        entree->type_borne  = type_borne;
-        entree->coup_depuis = meilleur_coup.depuis;
-        entree->coup_vers   = meilleur_coup.vers;
+    // Only replace if the slot is empty, it is the same position,
+    // or the new search is deeper (hence more reliable)
+    if (entry->zobrist_key == 0 || entry->zobrist_key == key || depth >= entry->depth) {
+        entry->zobrist_key = key;
+        entry->depth        = depth;
+        entry->score        = score;
+        entry->bound_type   = bound_type;
+        entry->move_from = best_move.from;
+        entry->move_to      = best_move.to;
     }
 }
 
 // ======================================================================================================================================
-// INITIALISATION ET CHARGEMENT FEN
+// INITIALIZATION AND FEN LOADING
 // ======================================================================================================================================
 
-// Initialise une partie depuis la position de départ standard
-void initialiser_partie(Etat* etat) {
-    char position_depart[64] = {
+// Initializes a game from the standard starting position
+void init_game(GameState* state) {
+    char start_position[64] = {
         'r','n','b','q','k','b','n','r',
         'p','p','p','p','p','p','p','p',
         '.','.','.','.','.','.','.','.',
@@ -291,644 +291,644 @@ void initialiser_partie(Etat* etat) {
         'R','N','B','Q','K','B','N','R'
     };
 
-    for (int i = 0; i < 64; i++) etat->plateau[i] = position_depart[i];
+    for (int i = 0; i < 64; i++) state->board[i] = start_position[i];
 
-    etat->trait             = 0; // Les blancs commencent
-    etat->roque_blanc_petit = etat->roque_blanc_grand = 1;
-    etat->roque_noir_petit  = etat->roque_noir_grand  = 1;
-    etat->pos_roi_blanc     = 60; // e1
-    etat->pos_roi_noir      = 4;  // e8
-    etat->case_en_passant = -1; // Pas de case d'en passant au départ
+    state->side_to_move     = 0; // White moves first
+    state->castle_white_kingside = state->castle_white_queenside = 1;
+    state->castle_black_kingside = state->castle_black_queenside = 1;
+    state->white_king_sq    = 60; // e1
+    state->black_king_sq    = 4;  // e8
+    state->en_passant_sq = -1; // No en passant square at the start
 
-    // Calcul du score matériel initial (somme de toutes les pièces)
-    etat->score_materiel = 0;
+    // Compute the initial material score (sum of all pieces)
+    state->material_score = 0;
     for (int i = 0; i < 64; i++)
-        etat->score_materiel += valeur_piece(etat->plateau[i]);
+        state->material_score += piece_value(state->board[i]);
 
-    etat->hash = calculer_hash(etat);
+    state->hash = compute_hash(state);
 }
 
-// Charge une position depuis une chaîne FEN (format standard d'échecs)
-void charger_fen(Etat* etat, char* fen) {
-    for (int i = 0; i < 64; i++) etat->plateau[i] = '.';
-    etat->roque_blanc_petit = etat->roque_blanc_grand = 0;
-    etat->roque_noir_petit  = etat->roque_noir_grand  = 0;
+// Loads a position from a FEN string (standard chess format)
+void load_fen(GameState* state, char* fen) {
+    for (int i = 0; i < 64; i++) state->board[i] = '.';
+    state->castle_white_kingside = state->castle_white_queenside = 0;
+    state->castle_black_kingside = state->castle_black_queenside = 0;
 
-    // --- Partie 1 : placement des pièces ---
-    int case_idx = 0, pos = 0;
-    while (fen[pos] && fen[pos] != ' ' && case_idx < 64) {
+    // --- Part 1: piece placement ---
+    int sq_index = 0, pos = 0;
+    while (fen[pos] && fen[pos] != ' ' && sq_index < 64) {
         if (fen[pos] >= '1' && fen[pos] <= '8') {
-            case_idx += fen[pos] - '0'; // Chiffre = N cases vides consécutives
+            sq_index += fen[pos] - '0'; // Digit = N consecutive empty squares
         } else if (fen[pos] != '/') {
-            etat->plateau[case_idx++] = fen[pos];
+            state->board[sq_index++] = fen[pos];
         }
         pos++;
     }
 
-    // --- Partie 2 : trait (w = blancs, b = noirs) ---
+    // --- Part 2: side to move (w = white, b = black) ---
     while (fen[pos] == ' ') pos++;
-    etat->trait = (fen[pos] == 'w') ? 0 : 1;
+    state->side_to_move = (fen[pos] == 'w') ? 0 : 1;
 
-    // --- Partie 3 : droits de roque (ex: "KQkq" ou "-") ---
+    // --- Part 3: castling rights (e.g. "KQkq" or "-") ---
     while (fen[pos] && fen[pos] != ' ') pos++;
     while (fen[pos] == ' ') pos++;
     while (fen[pos] && fen[pos] != ' ') {
-        if (fen[pos] == 'K') etat->roque_blanc_petit = 1;
-        if (fen[pos] == 'Q') etat->roque_blanc_grand = 1;
-        if (fen[pos] == 'k') etat->roque_noir_petit  = 1;
-        if (fen[pos] == 'q') etat->roque_noir_grand  = 1;
+        if (fen[pos] == 'K') state->castle_white_kingside = 1;
+        if (fen[pos] == 'Q') state->castle_white_queenside = 1;
+        if (fen[pos] == 'k') state->castle_black_kingside = 1;
+        if (fen[pos] == 'q') state->castle_black_queenside = 1;
         pos++;
     }
 
-    // --- Partie 4 : en passant (ex: "e3" ou "-") ---
+    // --- Part 4: en passant (e.g. "e3" or "-") ---
     while (fen[pos] == ' ') pos++;
-    etat->case_en_passant = -1;
+    state->en_passant_sq = -1;
     if (fen[pos] && fen[pos] != '-' && fen[pos] >= 'a' && fen[pos] <= 'h') {
-        int col_ep   = fen[pos]     - 'a';
-        int ligne_ep = '8' - fen[pos + 1];
-        etat->case_en_passant = CASE(ligne_ep, col_ep);
+        int ep_col   = fen[pos]     - 'a';
+        int ep_row = '8' - fen[pos + 1];
+        state->en_passant_sq = SQUARE(ep_row, ep_col);
     }
-    // --- Recalcul des caches ---
-    etat->pos_roi_blanc = etat->pos_roi_noir = -1;
-    etat->score_materiel = 0;
-    for (int case_i = 0; case_i < 64; case_i++) {
-        if (etat->plateau[case_i] == 'K') etat->pos_roi_blanc = case_i;
-        if (etat->plateau[case_i] == 'k') etat->pos_roi_noir  = case_i;
-        etat->score_materiel += valeur_piece(etat->plateau[case_i]);
+    // --- Recompute the caches ---
+    state->white_king_sq = state->black_king_sq = -1;
+    state->material_score = 0;
+    for (int sq_i = 0; sq_i < 64; sq_i++) {
+        if (state->board[sq_i] == 'K') state->white_king_sq = sq_i;
+        if (state->board[sq_i] == 'k') state->black_king_sq   = sq_i;
+        state->material_score += piece_value(state->board[sq_i]);
     }
 
-    etat->hash = calculer_hash(etat);
+    state->hash = compute_hash(state);
 }
 
-// Affiche le plateau dans le terminal
-void afficher_plateau(Etat* etat) {
+// Prints the board to the terminal
+void print_board(GameState* state) {
     printf("  a b c d e f g h\n");
-    for (int ligne = 0; ligne < 8; ligne++) {
-        printf("%d ", 8 - ligne);
+    for (int row = 0; row < 8; row++) {
+        printf("%d ", 8 - row);
         for (int col = 0; col < 8; col++)
-            printf("%c ", etat->plateau[ligne * 8 + col]);
-        printf("%d\n", 8 - ligne);
+            printf("%c ", state->board[row * 8 + col]);
+        printf("%d\n", 8 - row);
     }
     printf("  a b c d e f g h\n");
 }
 
 // ======================================================================================================================================
-// JOUER ET ANNULER UN COUP (MAKE / UNMAKE)
+// MAKE AND UNMAKE A MOVE
 // ======================================================================================================================================
 
-// Joue un coup sur l'état, retourne un historique pour pouvoir l'annuler
-Historique jouer_coup(Etat* etat, Coup coup) {
-    Historique hist;
-    char piece_jouee = etat->plateau[coup.depuis];
+// Plays a move on the state, returns an Undo record so it can be undone
+Undo make_move(GameState* state, Move move) {
+    Undo undo;
+    char moved_piece = state->board[move.from];
 
-    // Sauvegarde complète de l'état irréversible avant de modifier quoi que ce soit
-    hist.piece_capturee         = etat->plateau[coup.vers];
-    hist.roque_blanc_petit      = etat->roque_blanc_petit;
-    hist.roque_blanc_grand      = etat->roque_blanc_grand;
-    hist.roque_noir_petit       = etat->roque_noir_petit;
-    hist.roque_noir_grand       = etat->roque_noir_grand;
-    hist.pos_roi_blanc          = etat->pos_roi_blanc;
-    hist.pos_roi_noir           = etat->pos_roi_noir;
-    hist.score_materiel         = etat->score_materiel;
-    hist.case_depart_tour_roque = -1;
-    hist.case_arrivee_tour_roque = -1;
-    hist.piece_tour_roque       = VIDE;
-    hist.hash                   = etat->hash; // snapshot O(1) du hash actuel
-    hist.case_en_passant_avant = etat->case_en_passant; // Sauvegarde de la case d'en passant avant le coup
-    hist.case_pion_cap_ep = -1; // Initialisation de la case du pion
+    // Full save of the irreversible state before modifying anything
+    undo.captured_piece         = state->board[move.to];
+    undo.castle_white_kingside  = state->castle_white_kingside;
+    undo.castle_white_queenside = state->castle_white_queenside;
+    undo.castle_black_kingside  = state->castle_black_kingside;
+    undo.castle_black_queenside = state->castle_black_queenside;
+    undo.white_king_sq          = state->white_king_sq;
+    undo.black_king_sq          = state->black_king_sq;
+    undo.material_score         = state->material_score;
+    undo.castle_rook_from = -1;
+    undo.castle_rook_to = -1;
+    undo.castle_rook_piece      = EMPTY;
+    undo.hash                   = state->hash; // O(1) snapshot of the current hash
+    undo.prev_en_passant_sq = state->en_passant_sq; // Save the en passant square before the move
+    undo.ep_captured_pawn_sq = -1; // Initialize the pawn square
 
     // ----------------------------------------------------------------------------------------------------------------------------------
-    // Mise à jour incrémentale du hash Zobrist
-    // Chaque modification est reflétée par un XOR, ce qui est auto-inverse
+    // Incremental Zobrist hash update
+    // Every change is reflected by an XOR, which is self-inverse
     // ----------------------------------------------------------------------------------------------------------------------------------
-    uint64_t nouveau_hash = etat->hash;
+    uint64_t new_hash = state->hash;
 
-    // 1. Changer de trait : XOR de la clé de côté
-    nouveau_hash ^= zobrist_trait_blanc;
+    // 1. Switch side to move: XOR the side key
+    new_hash ^= zobrist_white_to_move;
 
-    // 2. Retirer les droits de roque AVANT modification (pour les XOR correctement)
-    if (etat->roque_blanc_petit) nouveau_hash ^= zobrist_roque[0];
-    if (etat->roque_blanc_grand) nouveau_hash ^= zobrist_roque[1];
-    if (etat->roque_noir_petit)  nouveau_hash ^= zobrist_roque[2];
-    if (etat->roque_noir_grand)  nouveau_hash ^= zobrist_roque[3];
-    if (etat->case_en_passant != -1) nouveau_hash ^= zobrist_en_passant[COLONNE(etat->case_en_passant)];
-    // 3. Enlever la pièce de sa case de départ
-    nouveau_hash ^= zobrist_pieces[indice_piece(piece_jouee)][coup.depuis];
+    // 2. Remove castling rights BEFORE the change (to XOR them correctly)
+    if (state->castle_white_kingside) new_hash ^= zobrist_castling[0];
+    if (state->castle_white_queenside) new_hash ^= zobrist_castling[1];
+    if (state->castle_black_kingside) new_hash ^= zobrist_castling[2];
+    if (state->castle_black_queenside) new_hash ^= zobrist_castling[3];
+    if (state->en_passant_sq != -1) new_hash ^= zobrist_en_passant[COL_OF(state->en_passant_sq)];
+    // 3. Remove the piece from its origin square
+    new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.from];
 
-    // 4. Enlever la pièce capturée (si présente)
-    if (hist.piece_capturee != VIDE) {
-        int idx_capture = indice_piece(hist.piece_capturee);
-        if (idx_capture >= 0) nouveau_hash ^= zobrist_pieces[idx_capture][coup.vers];
-        etat->score_materiel -= valeur_piece(hist.piece_capturee);
+    // 4. Remove the captured piece (if any)
+    if (undo.captured_piece != EMPTY) {
+        int capture_idx = piece_index(undo.captured_piece);
+        if (capture_idx >= 0) new_hash ^= zobrist_pieces[capture_idx][move.to];
+        state->material_score -= piece_value(undo.captured_piece);
     }
-    // Prise en passant : le pion capturé n'est PAS sur coup.vers mais sur la rangée du pion attaquant
-    if ((piece_jouee == 'P' || piece_jouee == 'p')
-        && hist.piece_capturee == VIDE
-        && coup.vers == etat->case_en_passant
-        && COLONNE(coup.vers) != COLONNE(coup.depuis))
+    // En passant: the captured pawn is NOT on move.to but on the attacking pawn's rank
+    if ((moved_piece == 'P' || moved_piece == 'p')
+        && undo.captured_piece == EMPTY
+        && move.to == state->en_passant_sq
+        && COL_OF(move.to) != COL_OF(move.from))
         {
-        int pion_sq  = coup.vers + ((piece_jouee == 'P') ? 8 : -8);
-        char pion_pris = etat->plateau[pion_sq];
-        hist.case_pion_cap_ep = pion_sq;
-        nouveau_hash ^= zobrist_pieces[indice_piece(pion_pris)][pion_sq];
-        etat->score_materiel -= valeur_piece(pion_pris);
-        etat->plateau[pion_sq] = VIDE;
+        int pawn_sq  = move.to + ((moved_piece == 'P') ? 8 : -8);
+        char captured_pawn = state->board[pawn_sq];
+        undo.ep_captured_pawn_sq = pawn_sq;
+        new_hash ^= zobrist_pieces[piece_index(captured_pawn)][pawn_sq];
+        state->material_score -= piece_value(captured_pawn);
+        state->board[pawn_sq] = EMPTY;
     }
 
 
-    // 5. Poser la pièce sur sa case d'arrivée
-    nouveau_hash ^= zobrist_pieces[indice_piece(piece_jouee)][coup.vers];
+    // 5. Place the piece on its destination square
+    new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.to];
 
-    char piece_finale = piece_jouee;
-    if (coup.promotion) {
-        piece_finale = (couleur_piece(piece_jouee) == 0)
-                       ? majuscule(coup.promotion)
-                       : minuscule(coup.promotion);
-        nouveau_hash ^= zobrist_pieces[indice_piece(piece_jouee)][coup.vers];
-        nouveau_hash ^= zobrist_pieces[indice_piece(piece_finale)][coup.vers];
-        etat->score_materiel += valeur_piece(piece_finale) - valeur_piece(piece_jouee);
-    }
-
-    // ----------------------------------------------------------------------------------------------------------------------------------
-    // Mise à jour des droits de roque si une pièce critique bouge
-    // ----------------------------------------------------------------------------------------------------------------------------------
-    if (piece_jouee == 'K') etat->roque_blanc_petit = etat->roque_blanc_grand = 0;
-    if (piece_jouee == 'k') etat->roque_noir_petit  = etat->roque_noir_grand  = 0;
-    if (piece_jouee == 'R') {
-        if (coup.depuis == 63) etat->roque_blanc_petit = 0; // Tour h1
-        if (coup.depuis == 56) etat->roque_blanc_grand = 0; // Tour a1
-    }
-    if (piece_jouee == 'r') {
-        if (coup.depuis == 7)  etat->roque_noir_petit  = 0; // Tour h8
-        if (coup.depuis == 0)  etat->roque_noir_grand  = 0; // Tour a8
+    char final_piece = moved_piece;
+    if (move.promotion) {
+        final_piece = (piece_color(moved_piece) == 0)
+                       ? to_upper(move.promotion)
+                       : to_lower(move.promotion);
+        new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.to];
+        new_hash ^= zobrist_pieces[piece_index(final_piece)][move.to];
+        state->material_score += piece_value(final_piece) - piece_value(moved_piece);
     }
 
     // ----------------------------------------------------------------------------------------------------------------------------------
-    // Cas spécial : roque → déplacer aussi la tour manuellement
+    // Update castling rights if a key piece moves
     // ----------------------------------------------------------------------------------------------------------------------------------
-    if (piece_jouee == 'K' && coup.depuis == 60 && abs(coup.vers - coup.depuis) == 2) {
-        if (coup.vers == 62) { hist.case_depart_tour_roque = 63; hist.case_arrivee_tour_roque = 61; } // Petit roque
-        else                 { hist.case_depart_tour_roque = 56; hist.case_arrivee_tour_roque = 59; } // Grand roque
+    if (moved_piece == 'K') state->castle_white_kingside = state->castle_white_queenside = 0;
+    if (moved_piece == 'k') state->castle_black_kingside = state->castle_black_queenside = 0;
+    if (moved_piece == 'R') {
+        if (move.from == 63) state->castle_white_kingside = 0; // Rook h1
+        if (move.from == 56) state->castle_white_queenside = 0; // Rook a1
     }
-    if (piece_jouee == 'k' && coup.depuis == 4 && abs(coup.vers - coup.depuis) == 2) {
-        if (coup.vers == 6)  { hist.case_depart_tour_roque = 7;  hist.case_arrivee_tour_roque = 5; }
-        else                 { hist.case_depart_tour_roque = 0;  hist.case_arrivee_tour_roque = 3; }
+    if (moved_piece == 'r') {
+        if (move.from == 7)    state->castle_black_kingside = 0; // Rook h8
+        if (move.from == 0)    state->castle_black_queenside = 0; // Rook a8
     }
-    if (hist.case_depart_tour_roque != -1) {
-        hist.piece_tour_roque = etat->plateau[hist.case_depart_tour_roque];
-        // 6. Mettre à jour le hash pour le déplacement de la tour du roque
-        nouveau_hash ^= zobrist_pieces[indice_piece(hist.piece_tour_roque)][hist.case_depart_tour_roque];
-        nouveau_hash ^= zobrist_pieces[indice_piece(hist.piece_tour_roque)][hist.case_arrivee_tour_roque];
-        etat->plateau[hist.case_arrivee_tour_roque] = hist.piece_tour_roque;
-        etat->plateau[hist.case_depart_tour_roque]  = VIDE;
-    }
-
-    // 7. Ajouter les nouveaux droits de roque dans le hash
-    if (etat->roque_blanc_petit) nouveau_hash ^= zobrist_roque[0];
-    if (etat->roque_blanc_grand) nouveau_hash ^= zobrist_roque[1];
-    if (etat->roque_noir_petit)  nouveau_hash ^= zobrist_roque[2];
-    if (etat->roque_noir_grand)  nouveau_hash ^= zobrist_roque[3];
 
     // ----------------------------------------------------------------------------------------------------------------------------------
-    // Appliquer le déplacement principal
+    // Special case: castling → also move the rook manually
     // ----------------------------------------------------------------------------------------------------------------------------------
-    if (piece_jouee == 'K') etat->pos_roi_blanc = coup.vers;
-    if (piece_jouee == 'k') etat->pos_roi_noir  = coup.vers;
-
-    etat->plateau[coup.vers]   = piece_finale;
-    etat->plateau[coup.depuis] = VIDE;
-
-    etat->case_en_passant = -1;
-    if ((piece_jouee == 'P' || piece_jouee == 'p') && abs(coup.vers - coup.depuis) == 16) {
-        etat->case_en_passant = (coup.depuis + coup.vers) / 2;
-        nouveau_hash ^= zobrist_en_passant[COLONNE(etat->case_en_passant)];
+    if (moved_piece == 'K' && move.from == 60 && abs(move.to - move.from) == 2) {
+        if (move.to == 62) { undo.castle_rook_from = 63; undo.castle_rook_to = 61; } // Kingside castling
+        else                 { undo.castle_rook_from = 56; undo.castle_rook_to = 59; } // Queenside castling
+    }
+    if (moved_piece == 'k' && move.from == 4 && abs(move.to - move.from) == 2) {
+        if (move.to == 6)    { undo.castle_rook_from = 7;        undo.castle_rook_to = 5; }
+        else                 { undo.castle_rook_from = 0;        undo.castle_rook_to = 3; }
+    }
+    if (undo.castle_rook_from != -1) {
+        undo.castle_rook_piece = state->board[undo.castle_rook_from];
+        // 6. Update the hash for the castling rook's move
+        new_hash ^= zobrist_pieces[piece_index(undo.castle_rook_piece)][undo.castle_rook_from];
+        new_hash ^= zobrist_pieces[piece_index(undo.castle_rook_piece)][undo.castle_rook_to];
+        state->board[undo.castle_rook_to] = undo.castle_rook_piece;
+        state->board[undo.castle_rook_from]         = EMPTY;
     }
 
-    etat->hash  = nouveau_hash;
-    etat->trait ^= 1; // Changer de camp
-    return hist;
+    // 7. Add the new castling rights to the hash
+    if (state->castle_white_kingside) new_hash ^= zobrist_castling[0];
+    if (state->castle_white_queenside) new_hash ^= zobrist_castling[1];
+    if (state->castle_black_kingside) new_hash ^= zobrist_castling[2];
+    if (state->castle_black_queenside) new_hash ^= zobrist_castling[3];
+
+    // ----------------------------------------------------------------------------------------------------------------------------------
+    // Apply the main move
+    // ----------------------------------------------------------------------------------------------------------------------------------
+    if (moved_piece == 'K') state->white_king_sq = move.to;
+    if (moved_piece == 'k') state->black_king_sq = move.to;
+
+    state->board[move.to]      = final_piece;
+    state->board[move.from] = EMPTY;
+
+    state->en_passant_sq = -1;
+    if ((moved_piece == 'P' || moved_piece == 'p') && abs(move.to - move.from) == 16) {
+        state->en_passant_sq = (move.from + move.to) / 2;
+        new_hash ^= zobrist_en_passant[COL_OF(state->en_passant_sq)];
+    }
+
+    state->hash = new_hash;
+    state->side_to_move ^= 1; // Switch sides
+    return undo;
 }
 
-// Annule un coup en restaurant exactement l'état précédent
-void annuler_coup(Etat* etat, Coup coup, Historique hist) {
-    char piece_depuis;
-    if (coup.promotion) {
-        piece_depuis = est_majuscule(coup.promotion) ? 'P' : 'p';
+// Undoes a move by restoring the previous state exactly
+void unmake_move(GameState* state, Move move, Undo undo) {
+    char from_piece;
+    if (move.promotion) {
+        from_piece = is_upper(move.promotion) ? 'P' : 'p';
     }
     else {
-        piece_depuis = etat->plateau[coup.vers];
+        from_piece = state->board[move.to];
     }
 
 
-    // Remettre la pièce à sa case de départ
-    etat->plateau[coup.depuis] = piece_depuis;
-    etat->plateau[coup.vers]   = hist.piece_capturee;
+    // Put the piece back on its origin square
+    state->board[move.from] = from_piece;
+    state->board[move.to]      = undo.captured_piece;
 
-    // Si c'était un roque, remettre la tour à sa place
-    if (hist.case_depart_tour_roque != -1) {
-        etat->plateau[hist.case_depart_tour_roque]  = hist.piece_tour_roque;
-        etat->plateau[hist.case_arrivee_tour_roque] = VIDE;
+    // If it was castling, put the rook back
+    if (undo.castle_rook_from != -1) {
+        state->board[undo.castle_rook_from]         = undo.castle_rook_piece;
+        state->board[undo.castle_rook_to] = EMPTY;
     }
 
-    // Remettre le pion capturé en passant
-    if (hist.case_pion_cap_ep >= 0) {
-        char pion_restitue = (piece_depuis == 'P') ? 'p' : 'P';
-        etat->plateau[hist.case_pion_cap_ep] = pion_restitue;
+    // Put back the pawn captured en passant
+    if (undo.ep_captured_pawn_sq >= 0) {
+        char restored_pawn = (from_piece == 'P') ? 'p' : 'P';
+        state->board[undo.ep_captured_pawn_sq] = restored_pawn;
     }
 
 
-    // Restauration complète de l'état irréversible
-    etat->roque_blanc_petit = hist.roque_blanc_petit;
-    etat->roque_blanc_grand = hist.roque_blanc_grand;
-    etat->roque_noir_petit  = hist.roque_noir_petit;
-    etat->roque_noir_grand  = hist.roque_noir_grand;
-    etat->pos_roi_blanc     = hist.pos_roi_blanc;
-    etat->pos_roi_noir      = hist.pos_roi_noir;
-    etat->score_materiel    = hist.score_materiel;
-    etat->hash              = hist.hash; // Restauration O(1) sans aucun recalcul
-    etat->trait            ^= 1;
+    // Full restore of the irreversible state
+    state->castle_white_kingside = undo.castle_white_kingside;
+    state->castle_white_queenside = undo.castle_white_queenside;
+    state->castle_black_kingside = undo.castle_black_kingside;
+    state->castle_black_queenside = undo.castle_black_queenside;
+    state->white_king_sq    = undo.white_king_sq;
+    state->black_king_sq    = undo.black_king_sq;
+    state->material_score   = undo.material_score;
+    state->hash             = undo.hash; // O(1) restore with no recomputation
+    state->side_to_move    ^= 1;
 }
 
 // ======================================================================================================================================
-// DÉTECTION D'ATTAQUE
+// ATTACK DETECTION
 // ======================================================================================================================================
 
-// Retourne true si la case `case_cible` est attaquée par la couleur `couleur_attaquant`
-bool case_attaquee(const Etat* etat, int case_cible, int couleur_attaquant) {
-    int ligne_cible = LIGNE(case_cible);
-    int col_cible   = COLONNE(case_cible);
+// Returns true if square `target_sq` is attacked by color `attacker_color`
+bool is_square_attacked(const GameState* state, int target_sq, int attacker_color) {
+    int target_row = ROW_OF(target_sq);
+    int target_col  = COL_OF(target_sq);
 
-    // --- Pions adverses ---
-    // Un pion blanc en (r-1, c±1) attaque la case (r, c) — direction inverse
-    char pion    = (couleur_attaquant == 0) ? 'P' : 'p';
-    int  dir_pion = (couleur_attaquant == 0) ? 1 : -1; // Direction depuis laquelle le pion attaque
-    if (etat->plateau[CASE(ligne_cible + dir_pion, (((col_cible - 1) % 8) + 8) % 8)] == pion) return true;
-    if (etat->plateau[CASE(ligne_cible + dir_pion, (((col_cible + 1) % 8) + 8) % 8)] == pion) return true;
+    // --- Enemy pawns ---
+    // A white pawn at (r-1, c±1) attacks square (r, c) — reverse direction
+    char pawn    = (attacker_color == 0) ? 'P' : 'p';
+    int  pawn_dir = (attacker_color == 0) ? 1 : -1; // Direction the pawn attacks from
+    if (state->board[SQUARE(target_row + pawn_dir, (((target_col - 1) % 8) + 8) % 8)] == pawn) return true;
+    if (state->board[SQUARE(target_row + pawn_dir, (((target_col + 1) % 8) + 8) % 8)] == pawn) return true;
 
-    // --- Cavaliers adverses (8 sauts en L) ---
-    char cavalier = (couleur_attaquant == 0) ? 'N' : 'n';
-    int sauts_cavalier[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
+    // --- Enemy knights (8 L-shaped jumps) ---
+    char knight = (attacker_color == 0) ? 'N' : 'n';
+    int knight_jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
     for (int i = 0; i < 8; i++) {
-        int ligne_saut = ligne_cible + sauts_cavalier[i][0];
-        int col_saut   = col_cible   + sauts_cavalier[i][1];
-        if (ligne_saut >= 0 && ligne_saut < 8 && col_saut >= -8 && col_saut <16)
-            if (etat->plateau[CASE(ligne_saut, ((col_saut % 8) + 8) % 8)] == cavalier) return true;
+        int jump_row = target_row + knight_jumps[i][0];
+        int jump_col   = target_col  + knight_jumps[i][1];
+        if (jump_row >= 0 && jump_row < 8 && jump_col >= -8 && jump_col <16)
+            if (state->board[SQUARE(jump_row, ((jump_col % 8) + 8) % 8)] == knight) return true;
     }
 
-    // --- Roi adverse (cases adjacentes) ---
-    char roi = (couleur_attaquant == 0) ? 'K' : 'k';
+    // --- Enemy king (adjacent squares) ---
+    char king = (attacker_color == 0) ? 'K' : 'k';
     for (int dl = -1; dl <= 1; dl++) {
         for (int dc = -1; dc <= 1; dc++) {
             if (dl == 0 && dc == 0) continue;
-            int l = ligne_cible + dl, c = col_cible + dc;
+            int l = target_row + dl, c = target_col + dc;
             if (l >= 0 && l < 8 && c >= -8 && c < 16)
-                if (etat->plateau[CASE(l, ((c % 8) + 8) % 8)] == roi) return true;
+                if (state->board[SQUARE(l, ((c % 8) + 8) % 8)] == king) return true;
         }
     }
-    // --- Tours et Dames adverses (glissement sur lignes et colonnes) ---
-    char tour = (couleur_attaquant == 0) ? 'R' : 'r';
-    char dame = (couleur_attaquant == 0) ? 'Q' : 'q';
-    int directions[4][2] = {{-1,0},{1,0},{0,-1},{0,1}}; // Haut, Bas, Gauche, Droite
+    // --- Enemy rooks and queens (sliding along rows and columns) ---
+    char rook = (attacker_color == 0) ? 'R' : 'r';
+    char queen = (attacker_color == 0) ? 'Q' : 'q';
+    int directions[4][2] = {{-1,0},{1,0},{0,-1},{0,1}}; // Up, Down, Left, Right
     for (int d = 0; d < 4; d++) {
         int dl = directions[d][0], dc = directions[d][1];
-        for (int pas = 1; pas < 8; pas++) {
-            int l = ligne_cible + dl * pas;
-            int c = col_cible + dc * pas;
-            if (l < 0 || l >= 8 || c < -8 || c >= 16) break; // Sortie du plateau
-            char piece_rencontree = etat->plateau[CASE(l, ((c % 8) + 8) % 8)];
-            if (piece_rencontree != VIDE) {
-                if (piece_rencontree == tour || piece_rencontree == dame) return true;
-                break; // Bloqué par une pièce non attaquante
+        for (int step = 1; step < 8; step++) {
+            int l = target_row + dl * step;
+            int c = target_col + dc * step;
+            if (l < 0 || l >= 8 || c < -8 || c >= 16) break; // Off the board
+            char encountered_piece = state->board[SQUARE(l, ((c % 8) + 8) % 8)];
+            if (encountered_piece != EMPTY) {
+                if (encountered_piece == rook || encountered_piece == queen) return true;
+                break; // Blocked by a non-attacking piece
             }
         }
     }
 
-    // --- Fous et Dames adverses (glissement en diagonale) ---
-    char fou = (couleur_attaquant == 0) ? 'B' : 'b';
-    int directions_diagonale[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}}; // Haut-Gauche, Haut-Droite, Bas-Gauche, Bas-Droite
+    // --- Enemy bishops and queens (sliding diagonally) ---
+    char bishop = (attacker_color == 0) ? 'B' : 'b';
+    int diagonal_directions[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}}; // Up-Left, Up-Right, Down-Left, Down-Right
     for (int d = 0; d < 4; d++) {
-        int dl = directions_diagonale[d][0], dc = directions_diagonale[d][1];
-        for (int pas = 1; pas < 8; pas++) {
-            int l = ligne_cible + dl * pas;
-            int c = col_cible + dc * pas;
-            if (l < 0 || l >= 8 || c < -8 || c >= 16) break; // Sortie du plateau
-            char piece_rencontree = etat->plateau[CASE(l, ((c % 8) + 8) % 8)];
-            if (piece_rencontree != VIDE) {
-                if (piece_rencontree == fou || piece_rencontree == dame) return true;
-                break; // Bloqué par une pièce non attaquante
+        int dl = diagonal_directions[d][0], dc = diagonal_directions[d][1];
+        for (int step = 1; step < 8; step++) {
+            int l = target_row + dl * step;
+            int c = target_col + dc * step;
+            if (l < 0 || l >= 8 || c < -8 || c >= 16) break; // Off the board
+            char encountered_piece = state->board[SQUARE(l, ((c % 8) + 8) % 8)];
+            if (encountered_piece != EMPTY) {
+                if (encountered_piece == bishop || encountered_piece == queen) return true;
+                break; // Blocked by a non-attacking piece
             }
         }
     }
     return false;
 }
 
-// Retourne true si le roi de la couleur `couleur` est en échec
-bool roi_en_echec(Etat* etat, int couleur) {
-    int pos_roi = (couleur == 0) ? etat->pos_roi_blanc : etat->pos_roi_noir;
-    return pos_roi >= 0 && case_attaquee(etat, pos_roi, 1 - couleur);
+// Returns true if the king of color `color` is in check
+bool is_king_in_check(GameState* state, int color) {
+    int king_sq = (color == 0) ? state->white_king_sq : state->black_king_sq;
+    return king_sq >= 0 && is_square_attacked(state, king_sq, 1 - color);
 }
 
 // ======================================================================================================================================
-// VALIDATION DES COUPS
+// MOVE VALIDATION
 // ======================================================================================================================================
 
-// Vérifie si un coup respecte les règles de déplacement (sans vérifier l'échec)
-bool est_pseudo_legal(const Etat* etat, Coup coup) {
-    if (coup.depuis < 0 || coup.depuis >= 64 || coup.vers < 0 || coup.vers >= 64) return false;
-    if (coup.depuis == coup.vers) return false;
+// Checks whether a move follows the movement rules (without checking for check)
+bool is_pseudo_legal(const GameState* state, Move move) {
+    if (move.from < 0 || move.from >= 64 || move.to < 0 || move.to >= 64) return false;
+    if (move.from == move.to) return false;
 
-    char piece_jouee = etat->plateau[coup.depuis];
-    if (piece_jouee == VIDE || couleur_piece(piece_jouee) != etat->trait) return false;
-    if (couleur_piece(etat->plateau[coup.vers]) == etat->trait) return false; // Ne peut pas capturer sa propre pièce
+    char moved_piece = state->board[move.from];
+    if (moved_piece == EMPTY || piece_color(moved_piece) != state->side_to_move) return false;
+    if (piece_color(state->board[move.to]) == state->side_to_move) return false; // Cannot capture one's own piece
 
-    int ligne_dep = LIGNE(coup.depuis), col_dep = COLONNE(coup.depuis);
-    int ligne_arr = LIGNE(coup.vers),   col_arr = COLONNE(coup.vers);
-    int delta_ligne = ligne_arr - ligne_dep;
-    int delta_col   = col_arr  - col_dep;
+    int from_row = ROW_OF(move.from), from_col = COL_OF(move.from);
+    int to_row = ROW_OF(move.to),       to_col = COL_OF(move.to);
+    int delta_row = to_row - from_row;
+    int delta_col   = to_col   - from_col;
 
-    if (piece_jouee == 'P' || piece_jouee == 'p') {
-        return true; // La validation complète du déplacement du pion (avancement, captures) est faite dans case_attaquee() pour éviter la redondance
+    if (moved_piece == 'P' || moved_piece == 'p') {
+        return true; // Full validation of pawn movement (pushes, captures) is done in is_square_attacked() to avoid redundancy
     }
 
-    if (piece_jouee == 'R' || piece_jouee == 'r') {
-        return true; // La validation complète du déplacement de la tour (glissement sur lignes/colonnes) est faite dans case_attaquee() pour éviter la redondance
+    if (moved_piece == 'R' || moved_piece == 'r') {
+        return true; // Full validation of rook movement (sliding along rows/columns) is done in is_square_attacked() to avoid redundancy
     }
 
-    if (piece_jouee == 'B' || piece_jouee == 'b') {
-        return true; // La validation complète du déplacement du fou (glissement en diagonale) est faite dans case_attaquee() pour éviter la redondance
+    if (moved_piece == 'B' || moved_piece == 'b') {
+        return true; // Full validation of bishop movement (sliding diagonally) is done in is_square_attacked() to avoid redundancy
     }
 
-    if (piece_jouee == 'Q' || piece_jouee == 'q') {
-        return true; // La validation complète du déplacement de la dame (glissement sur lignes/colonnes et diagonales) est faite dans case_attaquee() pour éviter la redondance
+    if (moved_piece == 'Q' || moved_piece == 'q') {
+        return true; // Full validation of queen movement (sliding along rows/columns and diagonals) is done in is_square_attacked() to avoid redundancy
     }
 
-    if (piece_jouee == 'N' || piece_jouee == 'n') {
-        // Le cavalier fait un saut en L : 2 cases dans une direction + 1 case perpendiculaire
-        if ((abs(delta_ligne) == 2 && (abs(delta_col) == 1|| abs(delta_col) == 7 )) || (abs(delta_ligne) == 1 && (abs(delta_col) == 2|| abs(delta_col) == 6 )))
+    if (moved_piece == 'N' || moved_piece == 'n') {
+        // The knight makes an L-shaped jump: 2 squares in one direction + 1 square perpendicular
+        if ((abs(delta_row) == 2 && (abs(delta_col) == 1|| abs(delta_col) == 7 )) || (abs(delta_row) == 1 && (abs(delta_col) == 2|| abs(delta_col) == 6 )))
             return true;
         return false;
     }
 
-    if (piece_jouee == 'K' || piece_jouee == 'k') {
-        // --- Roque : vérification des cases libres et non-attaquées ---
-        if (piece_jouee == 'K' && coup.depuis == 60) {
-            if (coup.vers == 62 && etat->roque_blanc_petit &&
-                etat->plateau[61] == VIDE && etat->plateau[62] == VIDE &&
-                !case_attaquee(etat, 60, 1) && !case_attaquee(etat, 61, 1) &&
-                !case_attaquee(etat, 62, 1)) return true;
-            if (coup.vers == 58 && etat->roque_blanc_grand &&
-                etat->plateau[59] == VIDE && etat->plateau[58] == VIDE && etat->plateau[57] == VIDE &&
-                !case_attaquee(etat, 60, 1) && !case_attaquee(etat, 59, 1) &&
-                !case_attaquee(etat, 58, 1)) return true;
+    if (moved_piece == 'K' || moved_piece == 'k') {
+        // --- Castling: check that squares are empty and not attacked ---
+        if (moved_piece == 'K' && move.from == 60) {
+            if (move.to == 62 && state->castle_white_kingside &&
+                state->board[61] == EMPTY && state->board[62] == EMPTY &&
+                !is_square_attacked(state, 60, 1) && !is_square_attacked(state, 61, 1) &&
+                !is_square_attacked(state, 62, 1)) return true;
+            if (move.to == 58 && state->castle_white_queenside &&
+                state->board[59] == EMPTY && state->board[58] == EMPTY && state->board[57] == EMPTY &&
+                !is_square_attacked(state, 60, 1) && !is_square_attacked(state, 59, 1) &&
+                !is_square_attacked(state, 58, 1)) return true;
         }
-        if (piece_jouee == 'k' && coup.depuis == 4) {
-            if (coup.vers == 6 && etat->roque_noir_petit &&
-                etat->plateau[5] == VIDE && etat->plateau[6] == VIDE &&
-                !case_attaquee(etat, 4, 0) && !case_attaquee(etat, 5, 0) &&
-                !case_attaquee(etat, 6, 0)) return true;
-            if (coup.vers == 2 && etat->roque_noir_grand &&
-                etat->plateau[3] == VIDE && etat->plateau[2] == VIDE && etat->plateau[1] == VIDE &&
-                !case_attaquee(etat, 4, 0) && !case_attaquee(etat, 3, 0) &&
-                !case_attaquee(etat, 2, 0)) return true;
+        if (moved_piece == 'k' && move.from == 4) {
+            if (move.to == 6 && state->castle_black_kingside &&
+                state->board[5] == EMPTY && state->board[6] == EMPTY &&
+                !is_square_attacked(state, 4, 0) && !is_square_attacked(state, 5, 0) &&
+                !is_square_attacked(state, 6, 0)) return true;
+            if (move.to == 2 && state->castle_black_queenside &&
+                state->board[3] == EMPTY && state->board[2] == EMPTY && state->board[1] == EMPTY &&
+                !is_square_attacked(state, 4, 0) && !is_square_attacked(state, 3, 0) &&
+                !is_square_attacked(state, 2, 0)) return true;
         }
     }
     return false;
 }
 
-// Vérifie qu'un coup est entièrement légal (pseudo-légal + ne laisse pas le roi en échec)
-bool est_legal(Etat* etat, Coup coup) {
-    if (!est_pseudo_legal(etat, coup)) return false;
+// Checks that a move is fully legal (pseudo-legal + does not leave the king in check)
+bool is_legal(GameState* state, Move move) {
+    if (!is_pseudo_legal(state, move)) return false;
 
-    int couleur_joueur = etat->trait;
-    Historique hist = jouer_coup(etat, coup);
-    bool ok = !roi_en_echec(etat, couleur_joueur);
-    annuler_coup(etat, coup, hist);
+    int player_color = state->side_to_move;
+    Undo undo = make_move(state, move);
+    bool ok = !is_king_in_check(state, player_color);
+    unmake_move(state, move, undo);
     return ok;
 }
 
 // ======================================================================================================================================
-// GÉNÉRATION DE COUPS
+// MOVE GENERATION
 // ======================================================================================================================================~
 
-// Génère tous les coups pseudo-légaux (sans vérifier l'échec du roi)
-void generer_coups_pseudo_legaux(Etat* etat, ListeCoups* liste) {
-    liste->nombre = 0;
+// Generates all pseudo-legal moves (without checking whether the king is in check)
+void generate_pseudo_legal_moves(GameState* state, MoveList* list) {
+    list->count = 0;
 
-    for (int case_dep = 0; case_dep < 64; case_dep++) {
-        char piece_jouee = etat->plateau[case_dep];
-        if (piece_jouee == VIDE || couleur_piece(piece_jouee) != etat->trait) continue;
+    for (int from_sq = 0; from_sq < 64; from_sq++) {
+        char moved_piece = state->board[from_sq];
+        if (moved_piece == EMPTY || piece_color(moved_piece) != state->side_to_move) continue;
 
-        int ligne_dep = LIGNE(case_dep);
-        int col_dep   = COLONNE(case_dep);
+        int from_row = ROW_OF(from_sq);
+        int from_col  = COL_OF(from_sq);
 
-        if (piece_jouee == 'P' || piece_jouee == 'p') {
-            int couleur = (piece_jouee == 'P') ? 0 : 1;
-            int direction = (piece_jouee == 'P') ? -1 : 1;
-            int ligne_depart = (piece_jouee == 'P') ? 6 :  1;
-            int ligne_arr = ligne_dep + direction;
+        if (moved_piece == 'P' || moved_piece == 'p') {
+            int color = (moved_piece == 'P') ? 0 : 1;
+            int direction = (moved_piece == 'P') ? -1 : 1;
+            int start_row = (moved_piece == 'P') ? 6 :     1;
+            int to_row = from_row + direction;
 
-            // Avance simple (hors promotion)
-            int col_arr = col_dep;
-            int case_arr = CASE(ligne_arr, col_arr);
-            if (case_arr >= 0 && case_arr < 64 &&
-                etat->plateau[case_arr] == VIDE && !(ligne_arr == 0 || ligne_arr == 7))
+            // Single push (non-promotion)
+            int to_col = from_col;
+            int to_sq = SQUARE(to_row, to_col);
+            if (to_sq >= 0 && to_sq < 64 &&
+                state->board[to_sq] == EMPTY && !(to_row == 0 || to_row == 7))
             {
-                liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, '\0'};
-                // Double pas depuis la ligne de départ
-                if (ligne_dep == ligne_depart) {
-                    case_arr = case_dep + direction * 16;
-                    if (etat->plateau[case_arr] == VIDE)
-                        liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, '\0'};
+                list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
+                // Double push from the starting row
+                if (from_row == start_row) {
+                    to_sq = from_sq + direction * 16;
+                    if (state->board[to_sq] == EMPTY)
+                        list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
                 }
             }
 
-            // Captures (hors promotion)
-            for (int sens_col = -1; sens_col <= 1; sens_col += 2) {
-                col_arr = col_dep + sens_col;
-                case_arr = CASE(ligne_arr, ((col_arr % 8) + 8) % 8);
-                if (case_arr >= 0 && case_arr < 64 &&
-                    etat->plateau[case_arr] != VIDE && couleur_piece(etat->plateau[case_arr]) != etat->trait && !(ligne_arr == 0 || ligne_arr == 7))
+            // Captures (non-promotion)
+            for (int col_dir = -1; col_dir <= 1; col_dir += 2) {
+                to_col = from_col + col_dir;
+                to_sq = SQUARE(to_row, ((to_col % 8) + 8) % 8);
+                if (to_sq >= 0 && to_sq < 64 &&
+                    state->board[to_sq] != EMPTY && piece_color(state->board[to_sq]) != state->side_to_move && !(to_row == 0 || to_row == 7))
                 {
-                    liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, '\0'};
+                    list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
                 }
             }
 
-            // Prise en passant
-            if (etat->case_en_passant >= 0 && !(ligne_arr == 0 || ligne_arr == 7)) {
-                for (int sens_col = -1; sens_col <= 1; sens_col += 2) {
-                    col_arr = col_dep + sens_col;
-                    case_arr = CASE(ligne_arr, ((col_arr % 8) + 8) % 8);
-                    if (case_arr == etat->case_en_passant) {
-                        liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, '\0'};
+            // En passant capture
+            if (state->en_passant_sq >= 0 && !(to_row == 0 || to_row == 7)) {
+                for (int col_dir = -1; col_dir <= 1; col_dir += 2) {
+                    to_col = from_col + col_dir;
+                    to_sq = SQUARE(to_row, ((to_col % 8) + 8) % 8);
+                    if (to_sq == state->en_passant_sq) {
+                        list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
                     }
                 }
             }
 
-             // Promotions (avancement ou captures)
-            if (ligne_arr == 0 || ligne_arr == 7) {
+             // Promotions (pushes or captures)
+            if (to_row == 0 || to_row == 7) {
                 char promotions[4] = {'Q', 'R', 'B', 'N'};
                 for (int i = 0; i < 4; i++) {
-                    char piece_promo = (couleur == 0) ? promotions[i] : minuscule(promotions[i]);
-                    case_arr = case_dep + direction * 8;
-                    if (etat->plateau[case_arr] == VIDE) {
-                        liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, piece_promo};
+                    char promo_piece = (color == 0) ? promotions[i] : to_lower(promotions[i]);
+                    to_sq = from_sq + direction * 8;
+                    if (state->board[to_sq] == EMPTY) {
+                        list->moves[list->count++] = (Move){from_sq, to_sq, promo_piece};
                     }
-                    for (int sens_col = -1; sens_col <= 1; sens_col += 2) {
-                        int col_arr = col_dep + sens_col;
-                        case_arr = CASE(ligne_arr, ((col_arr % 8) + 8) % 8);
-                        if (case_arr >= 0 && case_arr < 64 &&
-                            etat->plateau[case_arr] != VIDE && couleur_piece(etat->plateau[case_arr]) != etat->trait)
+                    for (int col_dir = -1; col_dir <= 1; col_dir += 2) {
+                        int to_col = from_col + col_dir;
+                        to_sq = SQUARE(to_row, ((to_col % 8) + 8) % 8);
+                        if (to_sq >= 0 && to_sq < 64 &&
+                            state->board[to_sq] != EMPTY && piece_color(state->board[to_sq]) != state->side_to_move)
                         {
-                            liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, piece_promo};
+                            list->moves[list->count++] = (Move){from_sq, to_sq, promo_piece};
                         }
                     }
                 }
              }
         }
-        if (piece_jouee == 'R' || piece_jouee == 'r'|| piece_jouee == 'Q' || piece_jouee == 'q') {
+        if (moved_piece == 'R' || moved_piece == 'r'|| moved_piece == 'Q' || moved_piece == 'q') {
             int directions[2][2] = {{1,1},{-1,-1}};
-            bool cases_visitees[64] = {0}; // Pour éviter les doublons de position
+            bool visited_squares[64] = {0}; // Avoid duplicate positions
             for (int d = 0; d < 2; d++){
-                for (int l = ligne_dep + directions[d][0]; l >= 0 && l < 8; l += directions[d][0]){
-                    int case_arr = CASE(l , col_dep);
-                    if (etat->plateau[case_arr] == VIDE || couleur_piece(etat->plateau[case_arr]) != etat->trait)
-                        if (!cases_visitees[case_arr]) {
-                            liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, '\0'};
-                            cases_visitees[case_arr] = true;
+                for (int l = from_row + directions[d][0]; l >= 0 && l < 8; l += directions[d][0]){
+                    int to_sq = SQUARE(l , from_col);
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        if (!visited_squares[to_sq]) {
+                            list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
+                            visited_squares[to_sq] = true;
                         }
-                    if (etat->plateau[case_arr] != VIDE) break; // Bloqué
+                    if (state->board[to_sq] != EMPTY) break; // Blocked
                 }
-                for (int c = col_dep + directions[d][1]; c >= -7  && c < 16; c += directions[d][1]){
-                    int case_arr = CASE(ligne_dep , ((c % 8) + 8) % 8);
-                    if (etat->plateau[case_arr] == VIDE || couleur_piece(etat->plateau[case_arr]) != etat->trait)
-                        if (!cases_visitees[case_arr]) {
-                            liste->coups[liste->nombre++] = (Coup){case_dep, case_arr, '\0'};
-                            cases_visitees[case_arr] = true;
+                for (int c = from_col + directions[d][1]; c >= -7 && c < 16; c += directions[d][1]){
+                    int to_sq = SQUARE(from_row , ((c % 8) + 8) % 8);
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        if (!visited_squares[to_sq]) {
+                            list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
+                            visited_squares[to_sq] = true;
                         }
-                    if (etat->plateau[case_arr] != VIDE) break; // Bloqué
+                    if (state->board[to_sq] != EMPTY) break; // Blocked
                 }
             }
         }
-        if (piece_jouee == 'N' || piece_jouee == 'n') {
-            int sauts[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
+        if (moved_piece == 'N' || moved_piece == 'n') {
+            int jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
             for (int i = 0; i < 8; i++) {
-                int l = ligne_dep + sauts[i][0], c = col_dep + sauts[i][1];
+                int l = from_row + jumps[i][0], c = from_col + jumps[i][1];
                 if (l < 0 || l > 7 ) continue;
-                int case_arr = CASE(l, ((c % 8) + 8) % 8); // Gestion du wrapping horizontal
-                if (etat->plateau[case_arr] == VIDE || couleur_piece(etat->plateau[case_arr]) != etat->trait)
-                    liste->coups[liste->nombre++] = (Coup){case_dep, case_arr};
+                int to_sq = SQUARE(l, ((c % 8) + 8) % 8); // Horizontal wrap-around handling
+                if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                    list->moves[list->count++] = (Move){from_sq, to_sq};
             }
         }
-        if (piece_jouee == 'B' || piece_jouee == 'b'|| piece_jouee == 'Q' || piece_jouee == 'q') {
-            bool cases_visitees[64] = {0}; // Pour éviter les doublons de position
+        if (moved_piece == 'B' || moved_piece == 'b'|| moved_piece == 'Q' || moved_piece == 'q') {
+            bool visited_squares[64] = {0}; // Avoid duplicate positions
             int directions[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
             for (int d = 0; d < 4; d++) {
-                for (int l = ligne_dep + directions[d][0], c = col_dep + directions[d][1]; l >= 0 && l < 8 && c >= -7 && c < 16; l += directions[d][0], c += directions[d][1]) {
-                    int case_arr = CASE(l, ((c % 8) + 8) % 8); // passage horizontal pour les bords
-                    if (etat->plateau[case_arr] == VIDE || couleur_piece(etat->plateau[case_arr]) != etat->trait)
-                        if (!cases_visitees[case_arr]) {
-                            liste->coups[liste->nombre++] = (Coup){case_dep, case_arr,'\0'};
-                            cases_visitees[case_arr] = true;
+                for (int l = from_row + directions[d][0], c = from_col + directions[d][1]; l >= 0 && l < 8 && c >= -7 && c < 16; l += directions[d][0], c += directions[d][1]) {
+                    int to_sq = SQUARE(l, ((c % 8) + 8) % 8); // horizontal wrap across the edges
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        if (!visited_squares[to_sq]) {
+                            list->moves[list->count++] = (Move){from_sq, to_sq,'\0'};
+                            visited_squares[to_sq] = true;
                         }
-                    if (etat->plateau[case_arr] != VIDE) break;
+                    if (state->board[to_sq] != EMPTY) break;
                 }
             }
         }
-        if (piece_jouee == 'K' || piece_jouee == 'k') {
-            // Déplacements normaux (une case dans toutes les directions)
+        if (moved_piece == 'K' || moved_piece == 'k') {
+            // Normal moves (one square in every direction)
             for (int dl = -1; dl <= 1; dl++) {
                 for (int dc = -1; dc <= 1; dc++) {
                     if (dl == 0 && dc == 0) continue;
-                    int l = ligne_dep + dl, c = col_dep + dc;
+                    int l = from_row + dl, c = from_col + dc;
                     if (l < 0 || l > 7 ) continue;
-                    int case_arr = CASE(l, ((c % 8) + 8) % 8);// Passage horizontal pour les bords
-                    if (etat->plateau[case_arr] == VIDE || couleur_piece(etat->plateau[case_arr]) != etat->trait)
-                        liste->coups[liste->nombre++] = (Coup){case_dep, case_arr,'\0'};
+                    int to_sq = SQUARE(l, ((c % 8) + 8) % 8);// Horizontal wrap across the edges
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        list->moves[list->count++] = (Move){from_sq, to_sq,'\0'};
                 }
             }
-            // Roques (la légalité complète est vérifiée dans est_pseudo_legal)
-            if (piece_jouee == 'K' && case_dep == 60) {
-                if (etat->roque_blanc_petit) liste->coups[liste->nombre++] = (Coup){60, 62,'\0'};
-                if (etat->roque_blanc_grand) liste->coups[liste->nombre++] = (Coup){60, 58,'\0'};
+            // Castling (full legality is checked in is_pseudo_legal)
+            if (moved_piece == 'K' && from_sq == 60) {
+                if (state->castle_white_kingside) list->moves[list->count++] = (Move){60, 62,'\0'};
+                if (state->castle_white_queenside) list->moves[list->count++] = (Move){60, 58,'\0'};
             }
-            if (piece_jouee == 'k' && case_dep == 4) {
-                if (etat->roque_noir_petit)  liste->coups[liste->nombre++] = (Coup){4, 6,'\0'};
-                if (etat->roque_noir_grand)  liste->coups[liste->nombre++] = (Coup){4, 2,'\0'};
+            if (moved_piece == 'k' && from_sq == 4) {
+                if (state->castle_black_kingside) list->moves[list->count++] = (Move){4, 6,'\0'};
+                if (state->castle_black_queenside) list->moves[list->count++] = (Move){4, 2,'\0'};
             }
         }
     }
 }
 
-// Filtre la liste pour ne garder que les coups légaux (roi non en échec après le coup)
-void filtrer_coups_legaux(Etat* etat, ListeCoups* liste) {
-    int nb_legaux = 0;
-    for (int i = 0; i < liste->nombre; i++) {
-        if (est_legal(etat, liste->coups[i]))
-            liste->coups[nb_legaux++] = liste->coups[i];
+// Filters the list to keep only legal moves (king not in check after the move)
+void filter_legal_moves(GameState* state, MoveList* list) {
+    int legal_count = 0;
+    for (int i = 0; i < list->count; i++) {
+        if (is_legal(state, list->moves[i]))
+            list->moves[legal_count++] = list->moves[i];
     }
-    liste->nombre = nb_legaux;
+    list->count = legal_count;
 }
 
 // ======================================================================================================================================
-// TRI DES COUPS
+// MOVE ORDERING
 // ======================================================================================================================================
 
-// Calcule un score pour trier un coup : les meilleurs candidats en premier
-// accélère la recherche en provoquant des coupures alpha-beta plus tôt
-int score_tri_coup(Etat* etat, Coup coup, int profondeur, InfoRecherche* info, Coup meilleur_tt) {
-    // 1. Coup de la table de transposition → priorité absolue
-    if (meilleur_tt.depuis == coup.depuis && meilleur_tt.vers == coup.vers)
+// Computes a score used to order a move: best candidates first
+// speeds up the search by triggering alpha-beta cutoffs earlier
+int move_order_score(GameState* state, Move move, int depth, SearchInfo* info, Move tt_best_move) {
+    // 1. Transposition table move → top priority
+    if (tt_best_move.from == move.from && tt_best_move.to == move.to)
         return 100000;
 
-    char piece_capturee = etat->plateau[coup.vers];
-    char piece_jouee    = etat->plateau[coup.depuis];
+    char captured_piece = state->board[move.to];
+    char moved_piece    = state->board[move.from];
 
-    // 2. MVV-LVA : capturer la pièce la plus précieuse avec la moins précieuse
-    if (piece_capturee != VIDE) {
-        int valeur_victime   = abs(valeur_piece(piece_capturee));
-        int valeur_attaquant = abs(valeur_piece(piece_jouee));
-        return 10000 + valeur_victime * 10 - valeur_attaquant / 10;
+    // 2. MVV-LVA: capture the most valuable piece with the least valuable one
+    if (captured_piece != EMPTY) {
+        int victim_value     = abs(piece_value(captured_piece));
+        int attacker_value = abs(piece_value(moved_piece));
+        return 10000 + victim_value * 10 - attacker_value / 10;
     }
 
-    // 3. Coups tueurs : coups non-capture qui ont récemment causé une coupure beta
-    if (profondeur < PROFONDEUR_MAX) {
-        if (info->coups_tueurs[profondeur][0].depuis == coup.depuis &&
-            info->coups_tueurs[profondeur][0].vers   == coup.vers) return 9000;
-        if (info->coups_tueurs[profondeur][1].depuis == coup.depuis &&
-            info->coups_tueurs[profondeur][1].vers   == coup.vers) return 8000;
+    // 3. Killer moves: non-capture moves that recently caused a beta cutoff
+    if (depth < MAX_DEPTH) {
+        if (info->killer_moves[depth][0].from == move.from &&
+            info->killer_moves[depth][0].to          == move.to) return 9000;
+        if (info->killer_moves[depth][1].from == move.from &&
+            info->killer_moves[depth][1].to          == move.to) return 8000;
     }
 
-    // 4. Heuristique historique : score cumulé d'efficacité du coup
-    return info->historique[coup.depuis][coup.vers];
+    // 4. History heuristic: cumulative effectiveness score of the move
+    return info->history[move.from][move.to];
 }
 
-// Tri par sélection : place le meilleur coup non-trié en tête à chaque itération
-void trier_coups(Etat* etat, ListeCoups* liste, int profondeur,InfoRecherche* info, Coup meilleur_tt) {
-    for (int i = 0; i < liste->nombre - 1; i++) {
-        int meilleur_index = i;
-        int meilleur_score = score_tri_coup(etat, liste->coups[i], profondeur, info, meilleur_tt);
-        for (int j = i + 1; j < liste->nombre; j++) {
-            int score = score_tri_coup(etat, liste->coups[j], profondeur, info, meilleur_tt);
-            if (score > meilleur_score) {
-                meilleur_score = score;
-                meilleur_index = j;
+// Selection sort: move the best unsorted move to the front at each iteration
+void sort_moves(GameState* state, MoveList* list, int depth,SearchInfo* info, Move tt_best_move) {
+    for (int i = 0; i < list->count - 1; i++) {
+        int best_index = i;
+        int best_score = move_order_score(state, list->moves[i], depth, info, tt_best_move);
+        for (int j = i + 1; j < list->count; j++) {
+            int score = move_order_score(state, list->moves[j], depth, info, tt_best_move);
+            if (score > best_score) {
+                best_score = score;
+                best_index = j;
             }
         }
-        if (meilleur_index != i) {
-            Coup tmp                    = liste->coups[i];
-            liste->coups[i]             = liste->coups[meilleur_index];
-            liste->coups[meilleur_index] = tmp;
+        if (best_index != i) {
+            Move tmp                    = list->moves[i];
+            list->moves[i]              = list->moves[best_index];
+            list->moves[best_index] = tmp;
         }
     }
 }
 
 // ======================================================================================================================================
-// ÉVALUATION STATIQUE
+// STATIC EVALUATION
 // ======================================================================================================================================
 
 
 
-int PST_PION[64] = {
+int PST_PAWN[64] = {
      0,  0,  0,  0,  0,  0,  0,  0,
     50, 50, 50, 50, 50, 50, 50, 50,
     10, 10, 20, 30, 30, 20, 10, 10,
@@ -940,7 +940,7 @@ int PST_PION[64] = {
 };
 
 
-int PST_CAVALIER[64] = {
+int PST_KNIGHT[64] = {
     -35,-35,-35,-30,-30,-35,-35,-35,
     -10,-10,-10,-10,-10,-10,-10,-10,
      10, 10, 10, 15, 15, 10, 10, 10,
@@ -952,7 +952,7 @@ int PST_CAVALIER[64] = {
 };
 
 
-int PST_FOU[64] = {
+int PST_BISHOP[64] = {
     -15,-10,-10,-10,-10,-10,-10,-15,
     -10,  0,  0,  0,  0,  0,  0,-10,
     -10,  0,  5, 10, 10,  5,  0,-10,
@@ -964,7 +964,7 @@ int PST_FOU[64] = {
 };
 
 
-int PST_TOUR[64] = {
+int PST_ROOK[64] = {
      0,  0,  0,  2,  2,  0,  0,  0,
      5,  8,  8, 10, 10,  8,  8,  5,
     -5,  0,  0,  0,  0,  0,  0, -5,
@@ -976,7 +976,7 @@ int PST_TOUR[64] = {
 };
 
 
-int PST_DAME[64] = {
+int PST_QUEEN[64] = {
     -20,-10,-10, -5, -5,-10,-10,-20,
     -10,  0,  0,  0,  0,  0,  0,-10,
     -10,  0,  5,  5,  5,  5,  0,-10,
@@ -988,7 +988,7 @@ int PST_DAME[64] = {
 };
 
 
-int PST_ROI_MILIEU[64] = {
+int PST_KING_MIDGAME[64] = {
     -40,-40,-50,-60,-60,-50,-40,-40,
     -40,-40,-50,-60,-60,-50,-40,-40,
     -40,-40,-50,-60,-60,-50,-40,-40,
@@ -999,7 +999,7 @@ int PST_ROI_MILIEU[64] = {
     -20, 25, 30,  0,  0, 30, 25,-20
 };
 
-int PST_ROI_FINALE[64] = {
+int PST_KING_ENDGAME[64] = {
     -40,-25,-15,-10,-10,-15,-25,-40,
     -25, -5, 10, 15, 15, 10, -5,-25,
     -15, 10, 25, 30, 30, 25, 10,-15,
@@ -1010,15 +1010,15 @@ int PST_ROI_FINALE[64] = {
     -40,-25,-15,-10,-10,-15,-25,-40
 };
 
-bool est_mat(Etat* etat) {
-    if (!roi_en_echec(etat, etat->trait)) return false;
-    ListeCoups liste;
-    generer_coups_pseudo_legaux(etat, &liste);
-    filtrer_coups_legaux(etat, &liste);
-    return liste.nombre == 0;
+bool is_checkmate(GameState* state) {
+    if (!is_king_in_check(state, state->side_to_move)) return false;
+    MoveList list;
+    generate_pseudo_legal_moves(state, &list);
+    filter_legal_moves(state, &list);
+    return list.count == 0;
 }
 
-int valeur_phase(char piece) {
+int phase_value(char piece) {
     if (piece == 'P' || piece == 'p') return 0;
     if (piece == 'N' || piece == 'n') return 1;
     if (piece == 'B' || piece == 'b') return 1;
@@ -1027,445 +1027,445 @@ int valeur_phase(char piece) {
     return 0;
 }
 
-int phase_jeu(Etat* etat) {
-    // 0 = ouverture/milieu, 256 = finale
-    int materiel = 0;
+int game_phase(GameState* state) {
+    // 0 = opening/middlegame, 256 = endgame
+    int material = 0;
     for (int i = 0; i < 64; i++) {
-        char p = etat->plateau[i];
-        if (p != VIDE)
-            materiel += valeur_phase(p);
+        char p = state->board[i];
+        if (p != EMPTY)
+            material += phase_value(p);
     }
 
-    return (256 * (16 - materiel)) / 16;
+    return (256 * (16 - material)) / 16;
 }
 
-int pst_score(char piece, int case_idx,int phase) {
-    // Les noirs utilisent la table miroir (case ^= 56)
-    int sq = (couleur_piece(piece) == 1) ? (case_idx ^ 56) : case_idx;
-    int signe = (couleur_piece(piece) == 0) ? 1 : -1;
-    if (piece == 'P' || piece == 'p') return signe * (100 + PST_PION[sq]);
-    if (piece == 'N' || piece == 'n') return signe * (320 + PST_CAVALIER[sq]);
-    if (piece == 'B' || piece == 'b') return signe * (330 + PST_FOU[sq]);
-    if (piece == 'R' || piece == 'r') return signe * (500 + PST_TOUR[sq]);
-    if (piece == 'Q' || piece == 'q') return signe * (900 + PST_DAME[sq]);
-    if (piece == 'K' || piece == 'k') return signe * ((PST_ROI_MILIEU[sq] * (256 - phase) + PST_ROI_FINALE[sq] * (phase))/256);
+int pst_score(char piece, int sq_index,int phase) {
+    // Black uses the mirrored table (square ^= 56)
+    int sq = (piece_color(piece) == 1) ? (sq_index ^ 56) : sq_index;
+    int sign = (piece_color(piece) == 0) ? 1 : -1;
+    if (piece == 'P' || piece == 'p') return sign * (100 + PST_PAWN[sq]);
+    if (piece == 'N' || piece == 'n') return sign * (320 + PST_KNIGHT[sq]);
+    if (piece == 'B' || piece == 'b') return sign * (330 + PST_BISHOP[sq]);
+    if (piece == 'R' || piece == 'r') return sign * (500 + PST_ROOK[sq]);
+    if (piece == 'Q' || piece == 'q') return sign * (900 + PST_QUEEN[sq]);
+    if (piece == 'K' || piece == 'k') return sign * ((PST_KING_MIDGAME[sq] * (256 - phase) + PST_KING_ENDGAME[sq] * (phase))/256);
 
     return 0;
 }
 
-// Poids de mobilité par pièce (en centipions par coup disponible)
-static const int POIDS_MOBILITE[] = {
-    0,   // P — les pions ne comptent pas (leur mobilité = structure)
-    4,   // N — cavalier très sensible à la mobilité
-    3,   // B — fou idem
-    2,   // R — tour moins critique
-    1,   // Q — la dame a toujours des cases, peu discriminant
-    0    // K — le roi ne compte pas
+// Mobility weight per piece (in centipawns per available move)
+static const int MOBILITY_WEIGHT[] = {
+    0,   // P — pawns do not count (their mobility = structure)
+    4,   // N — knight is very sensitive to mobility
+    3,   // B — bishop, same
+    2,   // R — rook, less critical
+    1,   // Q — the queen always has squares, not very discriminating
+    0    // K — the king does not count
 };
 
-int mobilite_piece(const Etat* etat, int case_idx) {
-    char piece = etat->plateau[case_idx];
-    if (piece == VIDE) return 0;
+int piece_mobility(const GameState* state, int sq_index) {
+    char piece = state->board[sq_index];
+    if (piece == EMPTY) return 0;
 
-    char type = minuscule(piece);
-    int couleur = couleur_piece(piece);
-    int mobilite = 0;
-    int ligne = LIGNE(case_idx), col = COLONNE(case_idx);
+    char type = to_lower(piece);
+    int color = piece_color(piece);
+    int mobility = 0;
+    int row = ROW_OF(sq_index), col = COL_OF(sq_index);
 
     if (type == 'n') {
-        int sauts[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
+        int jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
         for (int i = 0; i < 8; i++) {
-            int l = ligne + sauts[i][0], c = col + sauts[i][1];
+            int l = row + jumps[i][0], c = col + jumps[i][1];
             if (l < 0 || l > 7 || c < 0 || c > 7) continue;
-            if (couleur_piece(etat->plateau[CASE(l,c)]) != couleur) mobilite++;
+            if (piece_color(state->board[SQUARE(l,c)]) != color) mobility++;
         }
-        return mobilite * POIDS_MOBILITE[1];
+        return mobility * MOBILITY_WEIGHT[1];
     }
 
     if (type == 'b') {
         int dirs[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
         for (int d = 0; d < 4; d++) {
-            for (int l = ligne+dirs[d][0], c = col+dirs[d][1];
+            for (int l = row+dirs[d][0], c = col+dirs[d][1];
                  l >= 0 && l < 8 && c >= 0 && c < 8;
                  l += dirs[d][0], c += dirs[d][1]) {
-                int ca = CASE(l, c);
-                if (couleur_piece(etat->plateau[ca]) != couleur) mobilite++;
-                if (etat->plateau[ca] != VIDE) break;
+                int ca = SQUARE(l, c);
+                if (piece_color(state->board[ca]) != color) mobility++;
+                if (state->board[ca] != EMPTY) break;
             }
         }
-        return mobilite * POIDS_MOBILITE[2];
+        return mobility * MOBILITY_WEIGHT[2];
     }
 
     if (type == 'r') {
         int dirs[4][2] = {{0,1},{0,-1},{1,0},{-1,0}};
         for (int d = 0; d < 4; d++) {
-            for (int l = ligne+dirs[d][0], c = col+dirs[d][1];
+            for (int l = row+dirs[d][0], c = col+dirs[d][1];
                  l >= 0 && l < 8 && c >= 0 && c < 8;
                  l += dirs[d][0], c += dirs[d][1]) {
-                int ca = CASE(l, c);
-                if (couleur_piece(etat->plateau[ca]) != couleur) mobilite++;
-                if (etat->plateau[ca] != VIDE) break;
+                int ca = SQUARE(l, c);
+                if (piece_color(state->board[ca]) != color) mobility++;
+                if (state->board[ca] != EMPTY) break;
             }
         }
-        return mobilite * POIDS_MOBILITE[3];
+        return mobility * MOBILITY_WEIGHT[3];
     }
 
     if (type == 'q') {
         int dirs[8][2] = {{0,1},{0,-1},{1,0},{-1,0},{1,1},{1,-1},{-1,1},{-1,-1}};
         for (int d = 0; d < 8; d++) {
-            for (int l = ligne+dirs[d][0], c = col+dirs[d][1];
+            for (int l = row+dirs[d][0], c = col+dirs[d][1];
                  l >= 0 && l < 8 && c >= 0 && c < 8;
                  l += dirs[d][0], c += dirs[d][1]) {
-                int ca = CASE(l, c);
-                if (couleur_piece(etat->plateau[ca]) != couleur) mobilite++;
-                if (etat->plateau[ca] != VIDE) break;
+                int ca = SQUARE(l, c);
+                if (piece_color(state->board[ca]) != color) mobility++;
+                if (state->board[ca] != EMPTY) break;
             }
         }
-        return mobilite * POIDS_MOBILITE[4];
+        return mobility * MOBILITY_WEIGHT[4];
     }
 
     return 0;
 }
 
-int evaluer_mobilite(const Etat* etat) {
+int evaluate_mobility(const GameState* state) {
     int score = 0;
     for (int i = 0; i < 64; i++) {
-        char piece = etat->plateau[i];
-        if (piece == VIDE) continue;
-        int m = mobilite_piece(etat, i);
-        score += (couleur_piece(piece) == 0) ? m : -m;
+        char piece = state->board[i];
+        if (piece == EMPTY) continue;
+        int m = piece_mobility(state, i);
+        score += (piece_color(piece) == 0) ? m : -m;
     }
     return score;
 }
 
-// Score du point de vue du camp à jouer (convention Negamax)
-int evaluer_position(Etat* etat) {
-    int score = etat->score_materiel;
+// Score from the side to move's point of view (Negamax convention)
+int evaluate_position(GameState* state) {
+    int score = state->material_score;
 
-    int phase = phase_jeu(etat);
+    int phase = game_phase(state);
     //PST
     for (int i = 0; i < 64; i++) {
-        char piece = etat->plateau[i];
-        if (piece != VIDE)
+        char piece = state->board[i];
+        if (piece != EMPTY)
             score += pst_score(piece, i,phase);
     }
 
-    //Mobilité
-    score += evaluer_mobilite(etat);
+    //Mobility
+    score += evaluate_mobility(state);
 
 
 
-    if (roi_en_echec(etat, etat->trait))
-        score += (etat->trait == 0) ? -50 : 50;
+    if (is_king_in_check(state, state->side_to_move))
+        score += (state->side_to_move == 0) ? -50 : 50;
 
-    return (etat->trait == 0) ? score : -score;
+    return (state->side_to_move == 0) ? score : -score;
 }
 
 // ======================================================================================================================================
-// RECHERCHE NEGAMAX + ÉLAGAGE ALPHA-BETA
+// NEGAMAX SEARCH + ALPHA-BETA PRUNING
 // ======================================================================================================================================
 
-int quiescence(Etat* etat, int alpha, int beta) {
-    int score = evaluer_position(etat);
+int quiescence(GameState* state, int alpha, int beta) {
+    int score = evaluate_position(state);
     if (score >= beta) return beta;
     if (score > alpha)  alpha = score;
 
-    ListeCoups liste;
-    generer_coups_pseudo_legaux(etat, &liste);
+    MoveList list;
+    generate_pseudo_legal_moves(state, &list);
 
-    for (int i = 0; i < liste.nombre; i++) {
-        Coup c = liste.coups[i];
-        if (etat->plateau[c.vers] == VIDE && !c.promotion) continue;  // filtre avant de jouer
+    for (int i = 0; i < list.count; i++) {
+        Move c = list.moves[i];
+        if (state->board[c.to] == EMPTY && !c.promotion) continue;    // filter before playing
 
-        int couleur = couleur_piece(etat->plateau[c.depuis]);
-        Historique hist = jouer_coup(etat, c);
-        if (roi_en_echec(etat, couleur)) {
-            annuler_coup(etat, c, hist);
-            continue;  // coup illégal (expose le roi), on ne pénalise pas mais on n'explore pas
+        int color = piece_color(state->board[c.from]);
+        Undo undo = make_move(state, c);
+        if (is_king_in_check(state, color)) {
+            unmake_move(state, c, undo);
+            continue;  // illegal move (exposes the king): not penalized, just not searched
         }
-        int score_capture = -quiescence(etat, -beta, -alpha);
-        annuler_coup(etat, c, hist);
+        int capture_score = -quiescence(state, -beta, -alpha);
+        unmake_move(state, c, undo);
 
-        if (score_capture >= beta) return beta;
-        if (score_capture > alpha) alpha = score_capture;
+        if (capture_score >= beta) return beta;
+        if (capture_score > alpha) alpha = capture_score;
     }
 
     return alpha;
 }
 
-int negamax(Etat* etat, int profondeur, int alpha, int beta, InfoRecherche* info) {
-    uint64_t cle_position = etat->hash; // Hash déjà à jour, pas besoin de recalculer
-    int alpha_initial = alpha;          // Sauvegarde pour déterminer le type de borne TT
+int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo* info) {
+    uint64_t position_key = state->hash; // Hash already up to date, no need to recompute
+    int original_alpha = alpha;         // Saved to determine the TT bound type
 
-    // --- Consultation de la table de transposition ---
-    int score_cache;
-    Coup meilleur_coup_cache = {-1, -1};
-    if (tt_chercher(cle_position, profondeur, alpha, beta, &score_cache, &meilleur_coup_cache))
-        return score_cache; // Position déjà analysée à profondeur suffisante
+    // --- Transposition table lookup ---
+    int cached_score;
+    Move cached_best_move = {-1, -1};
+    if (tt_probe(position_key, depth, alpha, beta, &cached_score, &cached_best_move))
+        return cached_score; // Position already searched at sufficient depth
 
-    // --- Nœud feuille : évaluation statique ---
-    if (profondeur == 0) return quiescence(etat, alpha, beta);
+    // --- Leaf node: static evaluation ---
+    if (depth == 0) return quiescence(state, alpha, beta);
 
-    // --- Génération et filtrage des coups légaux ---
-    ListeCoups liste;
-    generer_coups_pseudo_legaux(etat, &liste);
+    // --- Generate and filter legal moves ---
+    MoveList list;
+    generate_pseudo_legal_moves(state, &list);
 
 
-    // --- Fin de partie ---
-    if (liste.nombre == 0) {
-        if (roi_en_echec(etat, etat->trait))
-            return -20000 + (PROFONDEUR_MAX - profondeur); // Mat : score proportionnel à la rapidité
-        return 0; // Pat
+    // --- End of game ---
+    if (list.count == 0) {
+        if (is_king_in_check(state, state->side_to_move))
+            return -20000 + (MAX_DEPTH - depth); // Mate: score proportional to how fast it is
+        return 0; // Stalemate
     }
 
-    int nb_legaux = 0;
+    int legal_count = 0;
 
-    // --- Tri des coups pour maximiser les coupures alpha-beta ---
-    trier_coups(etat, &liste, profondeur, info, meilleur_coup_cache);
+    // --- Order moves to maximize alpha-beta cutoffs ---
+    sort_moves(state, &list, depth, info, cached_best_move);
 
-    int meilleur_score = -INFINI;
-    Coup meilleur_coup = liste.coups[0];
+    int best_score = -INF_SCORE;
+    Move best_move = list.moves[0];
 
-    for (int i = 0; i < liste.nombre; i++) {
-        Coup coup_teste   = liste.coups[i];
-        Historique hist   = jouer_coup(etat, coup_teste);
-        if (roi_en_echec(etat, etat->trait)) {
-            annuler_coup(etat, coup_teste, hist);
-            continue; // Coup illégal (expose le roi), on ne pénalise pas mais on n'explore pas
+    for (int i = 0; i < list.count; i++) {
+        Move tested_move  = list.moves[i];
+        Undo undo         = make_move(state, tested_move);
+        if (is_king_in_check(state, state->side_to_move)) {
+            unmake_move(state, tested_move, undo);
+            continue; // Illegal move (exposes the king): not penalized, just not searched
         }
-        int score         = -negamax(etat, profondeur - 1, -beta, -alpha, info);
-        annuler_coup(etat, coup_teste, hist);
+        int score         = -negamax(state, depth - 1, -beta, -alpha, info);
+        unmake_move(state, tested_move, undo);
 
-        if (score > meilleur_score) {
-            meilleur_score = score;
-            meilleur_coup  = coup_teste;
+        if (score > best_score) {
+            best_score = score;
+            best_move      = tested_move;
         }
         if (score > alpha) alpha = score;
 
-        // Coupure beta : l'adversaire éviterait cette ligne, inutile d'explorer davantage
+        // Beta cutoff: the opponent would avoid this line, no need to search further
         if (alpha >= beta) {
-            // Mise à jour des heuristiques pour les coups silencieux (non-captures)
-            if (profondeur < PROFONDEUR_MAX && hist.piece_capturee == VIDE) {
-                // Ce coup est un "tueur" : mémorise-le pour le trier en priorité aux prochaines positions
-                if (!(info->coups_tueurs[profondeur][0].depuis == coup_teste.depuis &&
-                      info->coups_tueurs[profondeur][0].vers   == coup_teste.vers)) {
-                    info->coups_tueurs[profondeur][1] = info->coups_tueurs[profondeur][0];
-                    info->coups_tueurs[profondeur][0] = coup_teste;
+            // Update heuristics for quiet moves (non-captures)
+            if (depth < MAX_DEPTH && undo.captured_piece == EMPTY) {
+                // This move is a "killer": remember it to order it first in the next positions
+                if (!(info->killer_moves[depth][0].from == tested_move.from &&
+                      info->killer_moves[depth][0].to          == tested_move.to)) {
+                    info->killer_moves[depth][1] = info->killer_moves[depth][0];
+                    info->killer_moves[depth][0] = tested_move;
                 }
             }
-            // Récompense ce coup dans l'historique global
-            info->historique[coup_teste.depuis][coup_teste.vers] += profondeur * profondeur;
+            // Reward this move in the global history table
+            info->history[tested_move.from][tested_move.to] += depth * depth;
             break;
         }
     }
 
-    // --- Stockage dans la TT avec le bon type de borne ---
-    TypeBorne type_borne = (meilleur_score <= alpha_initial) ? BORNE_SUP   // N'a pas battu alpha
-                         : (meilleur_score >= beta)          ? BORNE_INF   // Coupure beta
+    // --- Store in the TT with the right bound type ---
+    BoundType bound_type = (best_score <= original_alpha) ? UPPER_BOUND    // Did not beat alpha
+                         : (best_score >= beta)              ? LOWER_BOUND // Beta cutoff
                                                              : EXACT;
-    tt_stocker(cle_position, profondeur, meilleur_score, type_borne, meilleur_coup);
+    tt_store(position_key, depth, best_score, bound_type, best_move);
 
-    return meilleur_score;
+    return best_score;
 }
 
-// Trouve le meilleur coup pour le camp à jouer à la profondeur donnée
-Coup trouver_meilleur_coup(Etat* etat, int profondeur_max) {
-    InfoRecherche info;
-    for (int d = 0; d < PROFONDEUR_MAX; d++) {
-        info.coups_tueurs[d][0].depuis = info.coups_tueurs[d][0].vers = -1;
-        info.coups_tueurs[d][1].depuis = info.coups_tueurs[d][1].vers = -1;
+// Finds the best move for the side to move at the given depth
+Move find_best_move(GameState* state, int max_depth) {
+    SearchInfo info;
+    for (int d = 0; d < MAX_DEPTH; d++) {
+        info.killer_moves[d][0].from = info.killer_moves[d][0].to = -1;
+        info.killer_moves[d][1].from = info.killer_moves[d][1].to = -1;
     }
     for (int i = 0; i < 64; i++)
         for (int j = 0; j < 64; j++)
-            info.historique[i][j] = 0;
+            info.history[i][j] = 0;
 
-    ListeCoups liste;
-    generer_coups_pseudo_legaux(etat, &liste);
-    filtrer_coups_legaux(etat, &liste);
-    if (liste.nombre == 0) return (Coup){-1, -1,'\0'}; // Aucun coup légal trouvé
+    MoveList list;
+    generate_pseudo_legal_moves(state, &list);
+    filter_legal_moves(state, &list);
+    if (list.count == 0) return (Move){-1, -1,'\0'}; // No legal move found
 
-    Coup meilleur = liste.coups[0];
+    Move best = list.moves[0];
 
-    // Approfondissement itératif : profondeur 1 → profondeur_max
-    for (int profondeur = 1; profondeur <= profondeur_max; profondeur++) {
+    // Iterative deepening: depth 1 → max_depth
+    for (int depth = 1; depth <= max_depth; depth++) {
 
-        clock_t debut_ms = clock();
+        clock_t start_ms = clock();
 
-        // Le meilleur coup de l'itération précédente est déjà dans la TT,
-        // trier_coups() le placera automatiquement en tête via meilleur_coup_cache
-        Coup meilleur_iter  = liste.coups[0];
-        int  meilleur_score = -INFINI;
+        // The best move from the previous iteration is already in the TT,
+        // sort_moves() will automatically put it first via cached_best_move
+        Move iter_best_move = list.moves[0];
+        int  best_score = -INF_SCORE;
 
-        // Tri initial à cette profondeur (exploite la TT de l'itération précédente)
-        Coup coup_tt = {-1, -1};
-        int  score_cache;
-        tt_chercher(etat->hash, profondeur, -INFINI, INFINI, &score_cache, &coup_tt);
-        trier_coups(etat, &liste, profondeur, &info, coup_tt);
+        // Initial ordering at this depth (uses the TT from the previous iteration)
+        Move tt_move = {-1, -1};
+        int  cached_score;
+        tt_probe(state->hash, depth, -INF_SCORE, INF_SCORE, &cached_score, &tt_move);
+        sort_moves(state, &list, depth, &info, tt_move);
 
-        for (int i = 0; i < liste.nombre; i++) {
-            Coup coup_teste = liste.coups[i];
-            Historique hist = jouer_coup(etat, coup_teste);
-            int score = -negamax(etat, profondeur - 1, -INFINI - meilleur_score, -meilleur_score, &info);
-            annuler_coup(etat, coup_teste, hist);
+        for (int i = 0; i < list.count; i++) {
+            Move tested_move = list.moves[i];
+            Undo undo = make_move(state, tested_move);
+            int score = -negamax(state, depth - 1, -INF_SCORE - best_score, -best_score, &info);
+            unmake_move(state, tested_move, undo);
 
-            if (score > meilleur_score) {
-                meilleur_score = score;
-                meilleur_iter  = coup_teste;
+            if (score > best_score) {
+                best_score = score;
+                iter_best_move = tested_move;
             }
         }
 
-        clock_t fin_ms = clock();
-        meilleur = meilleur_iter;
-        long long millis = (long long)(fin_ms - debut_ms) * 1000 / CLOCKS_PER_SEC;
+        clock_t end_ms = clock();
+        best = iter_best_move;
+        long long millis = (long long)(end_ms - start_ms) * 1000 / CLOCKS_PER_SEC;
 
         char notation[6];
-        printf("  profondeur %2d : %s  (%+d)",
-               profondeur, coup_en_chaine(meilleur, notation), meilleur_score);
-        printf("    temps: %lld ms\n", millis);
+        printf("  depth %2d : %s  (%+d)",
+               depth, move_to_string(best, notation), best_score);
+        printf("    time: %lld ms\n", millis);
 
-        if (meilleur_score >= 20000 - PROFONDEUR_MAX) {
-            printf("  -> Mat detecte, arret de la recherche.\n");
+        if (best_score >= 20000 - MAX_DEPTH) {
+            printf("  -> Mate found, stopping search.\n");
             break;
         }
     }
 
-    return meilleur;
+    return best;
 }
 
 // ======================================================================================================================================
-// BOUCLE DE JEU
+// GAME LOOP
 // ======================================================================================================================================
 
-void boucle_jeu(char* fen, int profondeur, int couleur_ia) {
-    Etat etat;
-    charger_fen(&etat, fen);
+void game_loop(char* fen, int depth, int ai_color) {
+    GameState state;
+    load_fen(&state, fen);
 
     printf("\n");
-    afficher_plateau(&etat);
+    print_board(&state);
 
     while (true) {
-        if (etat.trait == couleur_ia) {
-            // --- Tour de l'IA ---
-            printf("\nTour de l'IA (%s)\n", couleur_ia == 0 ? "Blanc" : "Noir");
-            Coup coup_ia = trouver_meilleur_coup(&etat, profondeur);
+        if (state.side_to_move == ai_color) {
+            // --- AI's turn ---
+            printf("\nAI's turn (%s)\n", ai_color == 0 ? "White" : "Black");
+            Move ai_move = find_best_move(&state, depth);
 
-            if (coup_ia.depuis == -1) {
-                printf(roi_en_echec(&etat, etat.trait) ?
-                       "Echec et mat! %s gagne.\n" : "Match nul par pat!\n",
-                       couleur_ia == 0 ? "Noir" : "Blanc");
+            if (ai_move.from == -1) {
+                printf(is_king_in_check(&state, state.side_to_move) ?
+                       "Checkmate! %s wins.\n" : "Draw by stalemate!\n",
+                       ai_color == 0 ? "Black" : "White");
                 break;
             }
 
             char notation[6];
-            printf("L'IA joue: %s\n\n", coup_en_chaine(coup_ia, notation));
-            jouer_coup(&etat, coup_ia);
-            afficher_plateau(&etat);
+            printf("AI plays: %s\n\n", move_to_string(ai_move, notation));
+            make_move(&state, ai_move);
+            print_board(&state);
         } else {
-            // --- Tour du joueur humain ---
-            printf("\nTour du joueur (%s). Entrez votre coup (ex: e2e4): ",couleur_ia == 0 ? "Noir" : "Blanc");
-            ListeCoups l;
-            generer_coups_pseudo_legaux(&etat, &l);
-            filtrer_coups_legaux(&etat, &l);
-            for (int i = 0; i < l.nombre; i++) {
+            // --- Human player's turn ---
+            printf("\nPlayer's turn (%s). Enter your move (e.g. e2e4): ",ai_color == 0 ? "Black" : "White");
+            MoveList l;
+            generate_pseudo_legal_moves(&state, &l);
+            filter_legal_moves(&state, &l);
+            for (int i = 0; i < l.count; i++) {
                 char notation[6];
-                printf("  %s\n", coup_en_chaine(l.coups[i], notation));
+                printf("  %s\n", move_to_string(l.moves[i], notation));
             }
-            char saisie[6];
-            if (scanf("%5s", saisie) != 1) break;
+            char input[6];
+            if (scanf("%5s", input) != 1) break;
 
-            Coup coup_joueur = chaine_en_coup(saisie);
-            if (!est_legal(&etat, coup_joueur)) {
-                printf("Coup invalide!\n");
+            Move player_move = string_to_move(input);
+            if (!is_legal(&state, player_move)) {
+                printf("Invalid move!\n");
                 continue;
             }
 
-            jouer_coup(&etat, coup_joueur);
+            make_move(&state, player_move);
             printf("\n");
-            afficher_plateau(&etat);
+            print_board(&state);
         }
 
-        if (est_mat(&etat)) {
-            printf("\nEchec et mat! %s gagne.\n", etat.trait == 0 ? "Noir" : "Blanc");
+        if (is_checkmate(&state)) {
+            printf("\nCheckmate! %s wins.\n", state.side_to_move == 0 ? "Black" : "White");
             break;
         }
     }
 }
 
-// Résout un problème d'échecs : affiche le meilleur coup pour la position donnée
-void resoudre_probleme(char* fen, int profondeur) {
-    Etat etat;
-    charger_fen(&etat, fen);
+// Solves a chess puzzle: prints the best move for the given position
+void solve_puzzle(char* fen, int depth) {
+    GameState state;
+    load_fen(&state, fen);
 
-    afficher_plateau(&etat);
-    printf("\nTrait aux %s\n", etat.trait == 0 ? "blancs" : "noirs");
-    printf("Recherche a profondeur %d...\n", profondeur);
+    print_board(&state);
+    printf("\nSide to move: %s\n", state.side_to_move == 0 ? "white" : "black");
+    printf("Searching at depth %d...\n", depth);
 
-    Coup solution = trouver_meilleur_coup(&etat, profondeur);
+    Move solution = find_best_move(&state, depth);
 
-    if (solution.depuis == -1) {
-        printf("\nAucun coup trouve!\n");
+    if (solution.from == -1) {
+        printf("\nNo move found!\n");
         return;
     }
 
     char notation[6];
-    printf("\nSolution: %s\n", coup_en_chaine(solution, notation));
-    jouer_coup(&etat, solution);
-    printf("\nApres le coup:\n");
-    afficher_plateau(&etat);
+    printf("\nSolution: %s\n", move_to_string(solution, notation));
+    make_move(&state, solution);
+    printf("\nAfter the move:\n");
+    print_board(&state);
 }
 
 // ======================================================================================================================================
-// PERFT — Comptage de nœuds légaux (test de génération de coups)
+// PERFT — Legal node counting (move generation test)
 // ======================================================================================================================================
 
-// Compte récursivement le nombre de positions légales à exactement `profondeur` demi-coups.
-// Sert à valider la génération de coups : les valeurs de référence sont connues pour chaque position.
-uint64_t perft(Etat* etat, int profondeur) {
-    if (profondeur == 0) return 1;
+// Recursively counts the number of legal positions at exactly `depth` plies.
+// Used to validate move generation: reference values are known for each position.
+uint64_t perft(GameState* state, int depth) {
+    if (depth == 0) return 1;
 
-    ListeCoups liste;
-    generer_coups_pseudo_legaux(etat, &liste);
-    filtrer_coups_legaux(etat, &liste);
+    MoveList list;
+    generate_pseudo_legal_moves(state, &list);
+    filter_legal_moves(state, &list);
 
-    uint64_t noeuds = 0;
-    for (int i = 0; i < liste.nombre; i++) {
-        int couleur = etat->trait;
-        Historique hist = jouer_coup(etat, liste.coups[i]);
-        if (!roi_en_echec(etat, couleur)) {
-            noeuds += perft(etat, profondeur - 1);
+    uint64_t nodes = 0;
+    for (int i = 0; i < list.count; i++) {
+        int color = state->side_to_move;
+        Undo undo = make_move(state, list.moves[i]);
+        if (!is_king_in_check(state, color)) {
+            nodes += perft(state, depth - 1);
         }
-        annuler_coup(etat, liste.coups[i], hist);
+        unmake_move(state, list.moves[i], undo);
     }
-    return noeuds;
+    return nodes;
 }
 
-// Affiche, pour chaque profondeur de 1 à `profondeur_max` :
-//   - le nombre de coups légaux à la racine (profondeur 1)
-//   - le nombre total de nœuds explorés
-//   - le temps écoulé
-void perft_divise(char* fen, int profondeur_max) {
-    Etat etat;
-    charger_fen(&etat, fen);
+// Prints, for each depth from 1 to `max_depth`:
+//   - the number of legal moves at the root (depth 1)
+//   - the total number of nodes searched
+//   - the elapsed time
+void perft_divide(char* fen, int max_depth) {
+    GameState state;
+    load_fen(&state, fen);
 
-    afficher_plateau(&etat);
-    printf("\nPerft — trait aux %s\n", etat.trait == 0 ? "blancs" : "noirs");
-    printf("%-10s %-20s %-15s %s\n", "Prof.", "Noeuds", "Coups racine", "Temps");
+    print_board(&state);
+    printf("\nPerft — side to move: %s\n", state.side_to_move == 0 ? "white" : "black");
+    printf("%-10s %-20s %-15s %s\n", "Depth", "Nodes", "Root moves", "Time");
     printf("------------------------------------------------------------\n");
 
-    // Coups légaux à la racine (identiques pour toutes les profondeurs)
-    ListeCoups racine;
-    generer_coups_pseudo_legaux(&etat, &racine);
-    filtrer_coups_legaux(&etat, &racine);
+    // Legal moves at the root (identical for every depth)
+    MoveList root_moves;
+    generate_pseudo_legal_moves(&state, &root_moves);
+    filter_legal_moves(&state, &root_moves);
 
-    int coups_racine = racine.nombre;
+    int root_move_count = root_moves.count;
 
-    for (int d = 1; d <= profondeur_max; d++) {
-        clock_t debut = clock();
-        uint64_t noeuds = perft(&etat, d);
-        clock_t fin = clock();
+    for (int d = 1; d <= max_depth; d++) {
+        clock_t start = clock();
+        uint64_t nodes = perft(&state, d);
+        clock_t end = clock();
 
-        long long millis = (long long)(fin - debut) * 1000 / CLOCKS_PER_SEC;
-        printf("  %-8d %-20llu %-15d %lld ms\n", d, noeuds, coups_racine, millis);
+        long long millis = (long long)(end - start) * 1000 / CLOCKS_PER_SEC;
+        printf("  %-8d %-20llu %-15d %lld ms\n", d, nodes, root_move_count, millis);
     }
     printf("------------------------------------------------------------\n");
 }
@@ -1477,14 +1477,14 @@ void perft_divise(char* fen, int profondeur_max) {
 int main() {
     init_zobrist();
 
-    // Exemple : perft depuis la position de départ standard
-    perft_divise("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 1 1", 7);
+    // Example: perft from the standard starting position
+    perft_divide("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 1 1", 7);
 
-    // Ou la partie normale :
-    // boucle_jeu("8/8/8/8/8/8/8/R5R1 w - - 0 1", 9, 1);
+    // Or a normal game:
+    // game_loop("8/8/8/8/8/8/8/R5R1 w - - 0 1", 9, 1);
     return 0;
 }
 
 
-/// Doit ajouter les promotions pour pouvoir jouer contre d'autre moteur (ou pour résoudre des problèmes d'échecs avec promotion). La validation complète de la promotion doit être intégrée dans est_pseudo_legal() et case_attaquee(), et la génération de coups doit inclure les promotions possibles (par exemple, e7e8Q, e7e8R, e7e8B, e7e8N).
-/// Si veut tester contre moteur sans nouvelle regle doit ajouter les anciennes commandes de déplacement des pièces et les règles de base (pas de wrap horizontal, pas de capture à travers les bords, etc.) dans les fonctions est_pseudo_legal() et case_attaquee(), et ajuster la génération de coups en conséquence.
+/// Promotions must be added to be able to play against other engines (or to solve chess puzzles with promotion). Full promotion validation must be integrated into is_pseudo_legal() and is_square_attacked(), and move generation must include the possible promotions (for example, e7e8Q, e7e8R, e7e8B, e7e8N).
+/// To test against an engine without the new rule, the old piece movement rules and the basic rules (no horizontal wrap, no capture across the edges, etc.) must be added to is_pseudo_legal() and is_square_attacked(), and move generation adjusted accordingly.
