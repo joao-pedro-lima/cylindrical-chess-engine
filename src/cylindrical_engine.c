@@ -1,3 +1,7 @@
+#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L   // clock_gettime (POSIX wall clock)
+#endif
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
@@ -5,7 +9,9 @@
 #include <string.h>
 #include <time.h>
 #include <math.h>
+#ifdef _WIN32
 #include <windows.h>   // QueryPerformanceCounter (wall clock)
+#endif
 
 
 /* -----------------------------------------------------------------------
@@ -1412,10 +1418,16 @@ static long long g_limit_ms = 0;
 static long long g_nodes     = 0;
 
 long long current_time_ms() {
+#ifdef _WIN32
     LARGE_INTEGER frequency, counter;
     QueryPerformanceFrequency(&frequency);
     QueryPerformanceCounter(&counter);
     return (long long)(counter.QuadPart * 1000 / frequency.QuadPart);
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+#endif
 }
 
 int quiescence_uci(GameState* state, int alpha, int beta,int depth) {
@@ -1776,7 +1788,7 @@ void uci_loop() {
     setbuf(stdin,  NULL);
 
     while (fgets(line, sizeof(line), stdin)) {
-        line[strcspn(line, "\n")] = 0;
+        line[strcspn(line, "\r\n")] = 0;
 
         if      (strcmp(line, "uci")          == 0) handle_uci();
         else if (strcmp(line, "isready")       == 0) handle_isready();

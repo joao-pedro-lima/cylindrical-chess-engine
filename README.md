@@ -25,11 +25,20 @@ Alpha-beta search with iterative deepening, transposition table (Zobrist hashing
 
 ## Build
 
-The engines currently use `windows.h` for timing, so they build on Windows (e.g. MSYS2 / MinGW):
+The engines build on Linux, macOS and Windows (MSYS2 / MinGW). With `make`:
 
 ```
-gcc -O2 src/classical_engine.c -o classical_engine.exe
-gcc -O2 src/cylindrical_engine.c -o cylindrical_engine.exe
+make            # builds the three engines in src/ into bin/
+make archive    # also builds the archived versions into bin/archive/
 ```
+
+Or directly with gcc (add `.exe` to the output name on Windows):
+
+```
+gcc -O2 src/cylindrical_engine.c -o bin/cylindrical_engine -lm
+gcc -O2 src/classical_engine.c -o bin/classical_engine -lm
+```
+
+`tools/simulate_match.py` expects the engines in `bin/` (`python3 tools/simulate_match.py`).
 
 Matches against Stockfish were run with [cutechess-cli](https://github.com/cutechess/cutechess).

@@ -1,3 +1,4 @@
+import os
 import subprocess
 import time
 import sys
@@ -358,9 +359,11 @@ def tournoi(chemin_cyl, chemin_clas, n_parties=10, movetime_ms=500, afficher_pla
 
 
 if __name__ == "__main__":
-    # ⚠️ À adapter avec vos chemins réels
-    chemin_cylindrique = r"Tipe.exe"      # Moteur cylindrique
-    chemin_classique = r"test.exe"    # Moteur classique
+    # Binaires construits par `make` dans bin/ (.exe sous Windows)
+    ext = ".exe" if os.name == "nt" else ""
+    dossier_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin")
+    chemin_cylindrique = os.path.join(dossier_bin, "cylindrical_engine" + ext)               # Moteur cylindrique
+    chemin_classique = os.path.join(dossier_bin, "classical_engine_for_simulation" + ext)    # Moteur classique
     
     # Avec plateau : afficher_plateau=True (défaut)
     # Sans plateau : afficher_plateau=False
