@@ -2,6 +2,10 @@
 
 A chess engine written in C for my TIPE (CPGE MPI*), studying a chess variant where the board **wraps around horizontally** (the a-file and h-file are adjacent), and comparing it with a classical engine built on the same code.
 
+## Play against it on Lichess
+
+The engine plays on Lichess as **[jpl_bot](https://lichess.org/@/jpl_bot)**. Lichess has no cylindrical variant, so the bot plays classical chess. It accepts standard games, casual or rated, from 1+0 to 30+20, plus correspondence and unlimited games. Setup: [deploy/lichess/](deploy/lichess/README.md).
+
 ## Repository layout
 
 ```
