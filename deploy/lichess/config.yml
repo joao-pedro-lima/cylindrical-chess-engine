@@ -1,0 +1,46 @@
+# lichess-bot configuration for chess_engine.
+# Lichess has no cylindrical variant, so the engine plays classical chess there.
+# Missing keys take lichess-bot's defaults (see config.yml.default in lichess-bot).
+#
+# The token is NOT stored here: it is read from the LICHESS_BOT_TOKEN environment
+# variable, set in ~/lichess-bot/.env (readable only by you). See deploy/lichess/README.md.
+
+url: "https://lichess.org/"
+
+engine:
+  dir: "/home/jp/cylindrical-chess-engine/bin/"
+  name: "chess_engine"
+  working_dir: ""
+  protocol: "uci"
+  ponder: false              # the engine does not ponder
+  uci_options:
+    Variant: classical       # Lichess only plays classical chess
+
+correspondence:             # correspondence (N days per move) and unlimited games
+  move_time: 60              # seconds of thinking per move (there is no clock to manage)
+  checkin_period: 300        # while disconnected, check every 5 min whether the opponent has moved
+  disconnect_time: 150       # leave an idle correspondence game after 2.5 min, freeing the game slot
+  ponder: false
+
+challenge:
+  concurrency: 1             # games at the same time (1 engine = 1 core while thinking)
+  sort_by: "best"
+  accept_bot: true           # also accept challenges from other bots
+  only_bot: false
+  min_base: 60               # seconds: from 1+0 …
+  max_base: 1800             # … to 30+x
+  min_increment: 0
+  max_increment: 20
+  # max_days is left out on purpose: lichess-bot then accepts any number of days per move,
+  # and "unlimited" games (no clock at all), which it only accepts when max_days is infinite.
+  variants:
+    - standard
+  time_controls:
+    - bullet
+    - blitz
+    - rapid
+    - classical
+    - correspondence
+  modes:
+    - casual
+    - rated

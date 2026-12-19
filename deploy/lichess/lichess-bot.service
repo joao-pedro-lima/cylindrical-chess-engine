@@ -1,0 +1,16 @@
+[Unit]
+Description=lichess-bot running chess_engine (classical variant)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=jp
+WorkingDirectory=/home/jp/lichess-bot
+# Contains LICHESS_BOT_TOKEN=... (chmod 600)
+EnvironmentFile=/home/jp/lichess-bot/.env
+ExecStart=/home/jp/lichess-bot/venv/bin/python lichess-bot.py --config /home/jp/cylindrical-chess-engine/deploy/lichess/config.yml
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

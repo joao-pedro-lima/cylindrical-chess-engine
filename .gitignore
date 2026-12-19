@@ -19,3 +19,6 @@ fastchess*
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# Local documentation (not published)
+ARCHITECTURE.md

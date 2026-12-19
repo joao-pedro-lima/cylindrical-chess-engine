@@ -6,15 +6,18 @@ A chess engine written in C for my TIPE (CPGE MPI*), studying a chess variant wh
 
 ```
 src/
-  core/                                code shared by the engines (no variant, search or eval logic)
-    types.h                            board constants, coordinate macros, Move, MoveList, GameState, Undo
-    util.c / util.h                    piece helpers, move notation, rand64, wall-clock timer (only platform code)
-    zobrist.c / zobrist.h              Zobrist keys and full hash computation
-  cylindrical_engine.c                 engine for the cylindrical variant (latest), uses core/
-  classical_engine.c                   classical-rules engine (latest), still a single file
-  classical_engine_for_simulation.c    classical engine used as the opponent in tools/simulate_match.py
+  main.c                               entry point: picks the variant, starts the UCI loop
+  core/                                basic types, helpers, Zobrist keys, current variant
+  board/                               board state: setup, FEN, make/unmake
+  movegen/                             move generation: cylindrical.c (wrap-around) and classical.c
+  eval/                                static evaluation: tables_cylindrical.c and tables_classical.c
+  search/                              transposition table, move ordering, alpha-beta search
+  uci/                                 UCI protocol
+  debug/                               perft and the terminal game / puzzle modes
+  classical_engine_for_simulation.c    single-file opponent used by tools/simulate_match.py
 tools/
   simulate_match.py                    plays cylindrical vs classical engines over UCI
+deploy/lichess/                        running the engine as a Lichess bot (config, VM setup, service)
 archive/                               earlier versions, kept to show the engine's progression
 results/
   games/                               PGN files from matches against Stockfish at limited Elo
@@ -23,7 +26,7 @@ docs/
   notes.txt                            working notes
 ```
 
-The engines are being split from single files into modules. `src/core/` is done and used by the cylindrical engine; board, move generation, evaluation, search and UCI code will follow into their own folders under `src/`, then the classical engines will move onto the same modules.
+One engine plays both variants: the board geometry (`movegen/`) and the evaluation tables (`eval/`) are the only variant-specific code, and the variant is chosen at run time.
 
 ## Engine features
 
@@ -31,20 +34,32 @@ Alpha-beta search with iterative deepening, transposition table (Zobrist hashing
 
 ## Build
 
-The engines build on Linux, macOS and Windows (MSYS2 / MinGW). With `make`:
+The engine builds on Linux, macOS and Windows (MSYS2 / MinGW). With `make`:
 
 ```
-make            # builds the three engines in src/ into bin/
+make            # builds bin/chess_engine and bin/classical_engine_for_simulation
 make archive    # also builds the archived versions into bin/archive/
 make clean      # removes bin/
 ```
 
-Or directly with gcc (add `.exe` to the output name on Windows). The cylindrical engine is built together with the `core/` sources, and `-Isrc` lets the code write `#include "core/types.h"`:
+Or directly with gcc (add `.exe` to the output name on Windows); `-Isrc` lets the code write `#include "core/types.h"`:
 
 ```
-gcc -O2 -Isrc src/cylindrical_engine.c src/core/*.c -o bin/cylindrical_engine -lm
-gcc -O2 src/classical_engine.c -o bin/classical_engine -lm
+gcc -O2 -Isrc src/main.c src/*/*.c -o bin/chess_engine -lm
 ```
+
+## Choosing the variant
+
+The engine plays the cylindrical variant by default.
+
+```
+bin/chess_engine               # cylindrical (wrap-around)
+bin/chess_engine classical     # classical chess
+```
+
+From a UCI GUI (cutechess, Arena…), set the `Variant` option instead:
+`setoption name Variant value classical` or `setoption name Variant value cylindrical`.
+With cutechess-cli: `-engine cmd=bin/chess_engine arg=classical` or `option.Variant=classical`.
 
 `tools/simulate_match.py` expects the engines in `bin/` (`python3 tools/simulate_match.py`).
 

@@ -1,5 +1,5 @@
 # Builds the engines on Linux, macOS and Windows (MSYS2 / MinGW).
-#   make            build the three engines in src/ into bin/
+#   make            build bin/chess_engine (both variants) and the simulation opponent
 #   make archive    also build the archived versions into bin/archive/
 #   make clean      remove bin/
 
@@ -15,26 +15,23 @@ ifeq ($(OS),Windows_NT)
 EXE = .exe
 endif
 
-ENGINES  = cylindrical_engine classical_engine classical_engine_for_simulation
+ENGINES  = chess_engine classical_engine_for_simulation
 ARCHIVES = $(basename $(notdir $(wildcard archive/*.c)))
 
-# Shared modules split out of the engines: every .c / .h in src/core/
-CORE_SRC = $(wildcard src/core/*.c)
-CORE_HDR = $(wildcard src/core/*.h)
-
-# Sources of the engines that already use src/core/
-CYLINDRICAL_SRC = src/cylindrical_engine.c $(CORE_SRC)
+# The engine: every module, both variants included (chosen at run time)
+ENGINE_SRC = $(wildcard src/main.c src/*/*.c)
+MODULE_HDR = $(wildcard src/*/*.h)
 
 all: $(ENGINES:%=bin/%$(EXE))
 
 archive: all $(ARCHIVES:%=bin/archive/%$(EXE))
 
-# Multi-file engines: rebuilt when any of their sources or a core header changes
-bin/cylindrical_engine$(EXE): $(CYLINDRICAL_SRC) $(CORE_HDR)
+# Rebuilt when any module source or header changes
+bin/chess_engine$(EXE): $(ENGINE_SRC) $(MODULE_HDR)
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDLIBS)
 
-# Single-file engines (the classical ones, until they move onto src/core/)
+# Single-file engines (classical_engine_for_simulation, the opponent of tools/simulate_match.py)
 bin/%$(EXE): src/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $< -o $@ $(LDLIBS)

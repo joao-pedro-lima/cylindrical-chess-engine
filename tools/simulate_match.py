@@ -362,7 +362,7 @@ if __name__ == "__main__":
     # Binaires construits par `make` dans bin/ (.exe sous Windows)
     ext = ".exe" if os.name == "nt" else ""
     dossier_bin = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "bin")
-    chemin_cylindrique = os.path.join(dossier_bin, "cylindrical_engine" + ext)               # Moteur cylindrique
+    chemin_cylindrique = os.path.join(dossier_bin, "chess_engine" + ext)                     # Moteur cylindrique (variante par défaut)
     chemin_classique = os.path.join(dossier_bin, "classical_engine_for_simulation" + ext)    # Moteur classique
     
     # Avec plateau : afficher_plateau=True (défaut)
