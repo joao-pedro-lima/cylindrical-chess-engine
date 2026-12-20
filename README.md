@@ -21,6 +21,9 @@ src/
   classical_engine_for_simulation.c    single-file opponent used by tools/simulate_match.py
 tools/
   simulate_match.py                    plays cylindrical vs classical engines over UCI
+  stockfish_match.sh                   gauntlet against Stockfish at limited Elo (cutechess-cli)
+  make_openings.py                     builds openings.epd, the balanced starting positions for matches
+  openings.epd                         300 short, balanced openings (8 plies each)
 deploy/lichess/                        running the engine as a Lichess bot (config, VM setup, service)
 archive/                               earlier versions, kept to show the engine's progression
 results/
@@ -67,4 +70,17 @@ With cutechess-cli: `-engine cmd=bin/chess_engine arg=classical` or `option.Vari
 
 `tools/simulate_match.py` expects the engines in `bin/` (`python3 tools/simulate_match.py`).
 
-Matches against Stockfish were run with [cutechess-cli](https://github.com/cutechess/cutechess).
+## Matches against Stockfish
+
+Matches are run with [cutechess-cli](https://github.com/cutechess/cutechess) (expected in `tools/cutechess/`) and Stockfish at limited strength (`UCI_LimitStrength`, `UCI_Elo`). The engine plays the classical variant there.
+
+```
+tools/stockfish_match.sh                        # Stockfish 1400 to 1900, 60 games per level
+tools/stockfish_match.sh 1600 1700 1800         # chosen levels
+ROUNDS=5 TC=10+0.1 tools/stockfish_match.sh 1500 # quick check
+```
+
+- The default time control is 60s+0.6s, the one Stockfish's `UCI_Elo` levels are calibrated at: shorter controls skew the levels.
+- The engine is deterministic, so every game starts from a different opening of `tools/openings.epd`, and each opening is played twice with colors swapped.
+- `python3 tools/make_openings.py [count] [output]` rebuilds the openings: random moves among Stockfish's 5 best for 8 plies, kept only if Stockfish finds the position balanced (within 60 centipawns).
+- The PGN goes to `results/games/<date>_vs_stockfish_<levels>_<tc>.pgn`.

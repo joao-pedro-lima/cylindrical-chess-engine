@@ -7,6 +7,7 @@ a.out
 
 # Third-party tools (download separately)
 stockfish*
+!tools/stockfish_match.sh
 cutechess*
 fastchess*
 *.dll
