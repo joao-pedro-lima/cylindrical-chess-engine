@@ -14,15 +14,15 @@ void init_zobrist(void) {
 
     for (int piece = 0; piece < 12; ++piece) {
         for (int square = 0; square < 64; ++square) {
-            zobrist_pieces[piece][square] = (rand64() << 32) | rand64();
+            zobrist_pieces[piece][square] = rand64();
         }
     }
     for (int i = 0; i < 4; ++i) {
-        zobrist_castling[i] = (rand64() << 32) | rand64();
+        zobrist_castling[i] = rand64();
     }
-    zobrist_white_to_move = (rand64() << 32) | rand64();
+    zobrist_white_to_move = rand64();
     for (int file = 0; file < 8; ++file) {
-        zobrist_en_passant[file] = (rand64() << 32) | rand64();
+        zobrist_en_passant[file] = rand64();
     }
 }
 

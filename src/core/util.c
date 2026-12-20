@@ -75,9 +75,15 @@ Move string_to_move(const char* notation) {
  * Platform helpers
  * ----------------------------------------------------------------------- */
 
+/* 64 random bits from five 15-bit chunks that do not overlap (0, 15, 30, 45, 60).
+ * The mask keeps exactly 15 bits per call: rand() gives only 15 bits on Windows
+ * (RAND_MAX = 32767) but 31 on Linux, and overlapping chunks joined with | would
+ * set some bits to 1 three times out of four. */
 uint64_t rand64(void) {
-    return ((uint64_t)rand() << 45) ^ ((uint64_t)rand() << 30)
-         ^ ((uint64_t)rand() << 15) ^ rand();
+    uint64_t r = 0;
+    for (int shift = 0; shift < 64; shift += 15)
+        r |= (uint64_t)(rand() & 0x7FFF) << shift;
+    return r;
 }
 
 long long current_time_ms(void) {
