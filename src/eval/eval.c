@@ -74,67 +74,61 @@ static const int MOBILITY_WEIGHT[] = {
     0    // K — the king does not count
 };
 
+/* Turns a target square (row, col) into a board index, following the variant's geometry:
+ * rows never wrap (rank 1 and rank 8 are real edges); columns wrap on the cylinder
+ * (the a-file and the h-file touch). Returns -1 when the square is off the board. */
+static int target_square(int row, int col) {
+    if (row < 0 || row > 7) return -1;
+    if (g_variant == VARIANT_CYLINDRICAL) col = ((col % 8) + 8) % 8;
+    else if (col < 0 || col > 7) return -1;
+    return SQUARE(row, col);
+}
+
+/* Number of squares a sliding piece (bishop, rook, queen) can reach along `dirs`.
+ * On the cylinder two directions can reach the same square (left and right along a rank,
+ * or two diagonals that meet 4 ranks away): `counted` makes each square count once. */
+static int sliding_mobility(const GameState* state, int row, int col, int color,
+                            const int dirs[][2], int dir_count) {
+    bool counted[64] = {false};
+    int mobility = 0;
+    for (int d = 0; d < dir_count; d++) {
+        for (int step = 1; step < 8; step++) {  // 7 steps at most: the 8th would come back to the piece
+            int sq = target_square(row + dirs[d][0] * step, col + dirs[d][1] * step);
+            if (sq < 0) break;
+            if (!counted[sq] && piece_color(state->board[sq]) != color) {
+                mobility++;
+                counted[sq] = true;
+            }
+            if (state->board[sq] != EMPTY) break;  // blocked
+        }
+    }
+    return mobility;
+}
+
 static int piece_mobility(const GameState* state, int sq_index) {
+    static const int KNIGHT_JUMPS[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
+    static const int DIAGONALS[4][2]    = {{1,1},{1,-1},{-1,1},{-1,-1}};
+    static const int LINES[4][2]        = {{0,1},{0,-1},{1,0},{-1,0}};
+    static const int ALL_DIRS[8][2]     = {{0,1},{0,-1},{1,0},{-1,0},{1,1},{1,-1},{-1,1},{-1,-1}};
+
     char piece = state->board[sq_index];
     if (piece == EMPTY) return 0;
 
     char type = to_lower(piece);
     int color = piece_color(piece);
-    int mobility = 0;
     int row = ROW_OF(sq_index), col = COL_OF(sq_index);
 
     if (type == 'n') {
-        int jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
+        int mobility = 0;
         for (int i = 0; i < 8; i++) {
-            int l = row + jumps[i][0], c = col + jumps[i][1];
-            if (l < 0 || l > 7 || c < 0 || c > 7) continue;
-            if (piece_color(state->board[SQUARE(l,c)]) != color) mobility++;
+            int sq = target_square(row + KNIGHT_JUMPS[i][0], col + KNIGHT_JUMPS[i][1]);
+            if (sq >= 0 && piece_color(state->board[sq]) != color) mobility++;
         }
         return mobility * MOBILITY_WEIGHT[1];
     }
-
-    if (type == 'b') {
-        int dirs[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
-        for (int d = 0; d < 4; d++) {
-            for (int l = row+dirs[d][0], c = col+dirs[d][1];
-                 l >= 0 && l < 8 && c >= 0 && c < 8;
-                 l += dirs[d][0], c += dirs[d][1]) {
-                int ca = SQUARE(l, c);
-                if (piece_color(state->board[ca]) != color) mobility++;
-                if (state->board[ca] != EMPTY) break;
-            }
-        }
-        return mobility * MOBILITY_WEIGHT[2];
-    }
-
-    if (type == 'r') {
-        int dirs[4][2] = {{0,1},{0,-1},{1,0},{-1,0}};
-        for (int d = 0; d < 4; d++) {
-            for (int l = row+dirs[d][0], c = col+dirs[d][1];
-                 l >= 0 && l < 8 && c >= 0 && c < 8;
-                 l += dirs[d][0], c += dirs[d][1]) {
-                int ca = SQUARE(l, c);
-                if (piece_color(state->board[ca]) != color) mobility++;
-                if (state->board[ca] != EMPTY) break;
-            }
-        }
-        return mobility * MOBILITY_WEIGHT[3];
-    }
-
-    if (type == 'q') {
-        int dirs[8][2] = {{0,1},{0,-1},{1,0},{-1,0},{1,1},{1,-1},{-1,1},{-1,-1}};
-        for (int d = 0; d < 8; d++) {
-            for (int l = row+dirs[d][0], c = col+dirs[d][1];
-                 l >= 0 && l < 8 && c >= 0 && c < 8;
-                 l += dirs[d][0], c += dirs[d][1]) {
-                int ca = SQUARE(l, c);
-                if (piece_color(state->board[ca]) != color) mobility++;
-                if (state->board[ca] != EMPTY) break;
-            }
-        }
-        return mobility * MOBILITY_WEIGHT[4];
-    }
-
+    if (type == 'b') return sliding_mobility(state, row, col, color, DIAGONALS, 4) * MOBILITY_WEIGHT[2];
+    if (type == 'r') return sliding_mobility(state, row, col, color, LINES, 4)     * MOBILITY_WEIGHT[3];
+    if (type == 'q') return sliding_mobility(state, row, col, color, ALL_DIRS, 8)  * MOBILITY_WEIGHT[4];
     return 0;
 }
 
