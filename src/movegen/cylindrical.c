@@ -1,5 +1,10 @@
 /* Move generation for the CYLINDRICAL variant: columns wrap around
- * (the a-file and the h-file are adjacent). */
+ * (the a-file and the h-file are adjacent).
+ *
+ * How the wrap works: a column is computed without bounds first (it can go
+ * below 0 or above 7), then brought back onto the board with ((col % 8) + 8) % 8
+ * (the + 8 handles negative columns, since % keeps the sign in C).
+ * Rows never wrap: a row outside 0..7 is off the board. */
 
 #include <stdlib.h>              // abs
 
@@ -19,6 +24,10 @@ bool cylindrical_is_square_attacked(const GameState* state, int target_sq, int a
     // Pawns
     char pawn    = (attacker_color == 0) ? 'P' : 'p';
     int  pawn_dir = (attacker_color == 0) ? 1 : -1; // Direction the pawn attacks from
+    // TODO(bug 17): target_row + pawn_dir is not bounds-checked (classical.c checks it). For a square on rank 8
+    // attacked by black (e.g. is_king_in_check on a white king on rank 8), SQUARE(-1, col) reads before the
+    // GameState (garbage that could equal 'p' and report a false attack); for rank 1 attacked by white it reads
+    // board[64..71], i.e. the side_to_move / castling fields. Undefined behavior either way.
     if (state->board[SQUARE(target_row + pawn_dir, (((target_col - 1) % 8) + 8) % 8)] == pawn) return true;
     if (state->board[SQUARE(target_row + pawn_dir, (((target_col + 1) % 8) + 8) % 8)] == pawn) return true;
 
@@ -35,12 +44,12 @@ bool cylindrical_is_square_attacked(const GameState* state, int target_sq, int a
 
     // King
     char king = (attacker_color == 0) ? 'K' : 'k';
-    for (int dl = -1; dl <= 1; dl++) {
-        for (int dc = -1; dc <= 1; dc++) {
-            if (dl == 0 && dc == 0) continue;
-            int l = target_row + dl, c = target_col + dc;
-            if (l >= 0 && l < 8 && c >= -8 && c < 16)
-                if (state->board[SQUARE(l, ((c % 8) + 8) % 8)] == king) return true;
+    for (int drow = -1; drow <= 1; drow++) {
+        for (int dcol = -1; dcol <= 1; dcol++) {
+            if (drow == 0 && dcol == 0) continue;
+            int row = target_row + drow, col = target_col + dcol;
+            if (row >= 0 && row < 8 && col >= -8 && col < 16)
+                if (state->board[SQUARE(row, ((col % 8) + 8) % 8)] == king) return true;
         }
     }
     // Rooks / Queens (rows and columns)
@@ -48,12 +57,12 @@ bool cylindrical_is_square_attacked(const GameState* state, int target_sq, int a
     char queen = (attacker_color == 0) ? 'Q' : 'q';
     int directions[4][2] = {{-1,0},{1,0},{0,-1},{0,1}}; // Up, Down, Left, Right
     for (int d = 0; d < 4; d++) {
-        int dl = directions[d][0], dc = directions[d][1];
+        int drow = directions[d][0], dcol = directions[d][1];
         for (int step = 1; step < 8; step++) {
-            int l = target_row + dl * step;
-            int c = target_col + dc * step;
-            if (l < 0 || l >= 8 || c < -8 || c >= 16) break; // Off the board
-            char encountered_piece = state->board[SQUARE(l, ((c % 8) + 8) % 8)];
+            int row = target_row + drow * step;
+            int col = target_col + dcol * step;
+            if (row < 0 || row >= 8 || col < -8 || col >= 16) break; // Off the board
+            char encountered_piece = state->board[SQUARE(row, ((col % 8) + 8) % 8)];
             if (encountered_piece != EMPTY) {
                 if (encountered_piece == rook || encountered_piece == queen) return true;
                 break; // Blocked by a non-attacking piece
@@ -65,12 +74,12 @@ bool cylindrical_is_square_attacked(const GameState* state, int target_sq, int a
     char bishop = (attacker_color == 0) ? 'B' : 'b';
     int diagonal_directions[4][2] = {{-1,-1},{-1,1},{1,-1},{1,1}}; // Up-Left, Up-Right, Down-Left, Down-Right
     for (int d = 0; d < 4; d++) {
-        int dl = diagonal_directions[d][0], dc = diagonal_directions[d][1];
+        int drow = diagonal_directions[d][0], dcol = diagonal_directions[d][1];
         for (int step = 1; step < 8; step++) {
-            int l = target_row + dl * step;
-            int c = target_col + dc * step;
-            if (l < 0 || l >= 8 || c < -8 || c >= 16) break; // Off the board
-            char encountered_piece = state->board[SQUARE(l, ((c % 8) + 8) % 8)];
+            int row = target_row + drow * step;
+            int col = target_col + dcol * step;
+            if (row < 0 || row >= 8 || col < -8 || col >= 16) break; // Off the board
+            char encountered_piece = state->board[SQUARE(row, ((col % 8) + 8) % 8)];
             if (encountered_piece != EMPTY) {
                 if (encountered_piece == bishop || encountered_piece == queen) return true;
                 break; // Blocked by a non-attacking piece
@@ -159,11 +168,14 @@ void cylindrical_generate_pseudo_legal_moves(GameState* state, MoveList* list) {
              }
         }
         if (moved_piece == 'R' || moved_piece == 'r'|| moved_piece == 'Q' || moved_piece == 'q') {
+            // Each entry is a step sign used twice: [0] for the vertical loop, [1] for the horizontal one
+            // (d = 0: down and right, d = 1: up and left)
             int directions[2][2] = {{1,1},{-1,-1}};
-            bool visited_squares[64] = {0}; // Avoid duplicate positions
+            // Left and right along a rank reach the same squares from opposite sides: add each once
+            bool visited_squares[64] = {0};
             for (int d = 0; d < 2; d++){
-                for (int l = from_row + directions[d][0]; l >= 0 && l < 8; l += directions[d][0]){
-                    int to_sq = SQUARE(l , from_col);
+                for (int row = from_row + directions[d][0]; row >= 0 && row < 8; row += directions[d][0]){
+                    int to_sq = SQUARE(row , from_col);
                     if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
                         if (!visited_squares[to_sq]) {
                             list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
@@ -171,8 +183,8 @@ void cylindrical_generate_pseudo_legal_moves(GameState* state, MoveList* list) {
                         }
                     if (state->board[to_sq] != EMPTY) break; // Blocked
                 }
-                for (int c = from_col + directions[d][1]; c >= -7 && c < 16; c += directions[d][1]){
-                    int to_sq = SQUARE(from_row , ((c % 8) + 8) % 8);
+                for (int col = from_col + directions[d][1]; col >= -7 && col < 16; col += directions[d][1]){
+                    int to_sq = SQUARE(from_row , ((col % 8) + 8) % 8);
                     if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
                         if (!visited_squares[to_sq]) {
                             list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
@@ -185,20 +197,20 @@ void cylindrical_generate_pseudo_legal_moves(GameState* state, MoveList* list) {
         if (moved_piece == 'N' || moved_piece == 'n') {
             int jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
             for (int i = 0; i < 8; i++) {
-                int l = from_row + jumps[i][0], c = from_col + jumps[i][1];
-                if (l < 0 || l > 7 ) continue;
-                int to_sq = SQUARE(l, ((c % 8) + 8) % 8); // Horizontal wrap-around handling
+                int row = from_row + jumps[i][0], col = from_col + jumps[i][1];
+                if (row < 0 || row > 7 ) continue;
+                int to_sq = SQUARE(row, ((col % 8) + 8) % 8); // Horizontal wrap-around handling
                 if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
                     list->moves[list->count++] = (Move){from_sq, to_sq};
             }
         }
 
         if (moved_piece == 'B' || moved_piece == 'b'|| moved_piece == 'Q' || moved_piece == 'q') {
-            bool visited_squares[64] = {0}; // Avoid duplicate positions
+            bool visited_squares[64] = {0}; // Two diagonals can meet 4 ranks away: add each square once
             int directions[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
             for (int d = 0; d < 4; d++) {
-                for (int l = from_row + directions[d][0], c = from_col + directions[d][1]; l >= 0 && l < 8 && c >= -7 && c < 16; l += directions[d][0], c += directions[d][1]) {
-                    int to_sq = SQUARE(l, ((c % 8) + 8) % 8); // horizontal wrap across the edges
+                for (int row = from_row + directions[d][0], col = from_col + directions[d][1]; row >= 0 && row < 8 && col >= -7 && col < 16; row += directions[d][0], col += directions[d][1]) {
+                    int to_sq = SQUARE(row, ((col % 8) + 8) % 8); // horizontal wrap across the edges
                     if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
                         if (!visited_squares[to_sq]) {
                             list->moves[list->count++] = (Move){from_sq, to_sq,'\0'};
@@ -209,17 +221,20 @@ void cylindrical_generate_pseudo_legal_moves(GameState* state, MoveList* list) {
             }
         }
         else if (moved_piece == 'K' || moved_piece == 'k') {
-            for (int dl = -1; dl <= 1; dl++) {
-                for (int dc = -1; dc <= 1; dc++) {
-                    if (dl == 0 && dc == 0) continue;
-                    int l = from_row + dl, c = from_col + dc;
-                    if (l < 0 || l > 7 ) continue;
-                    int to_sq = SQUARE(l, ((c % 8) + 8) % 8);// Horizontal wrap across the edges
+            for (int drow = -1; drow <= 1; drow++) {
+                for (int dcol = -1; dcol <= 1; dcol++) {
+                    if (drow == 0 && dcol == 0) continue;
+                    int row = from_row + drow, col = from_col + dcol;
+                    if (row < 0 || row > 7 ) continue;
+                    int to_sq = SQUARE(row, ((col % 8) + 8) % 8);// Horizontal wrap across the edges
                     if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
                         list->moves[list->count++] = (Move){from_sq, to_sq,'\0'};
                 }
             }
             // Castling
+            // TODO(bug 18): unlike classical.c, does not check that the rook is on its corner. A FEN with a
+            // castling right but no rook there (e.g. "K" without a rook on h1) makes this generate castling,
+            // and make_move then "moves" the empty corner square onto f1/d1.
             if (moved_piece == 'K' && from_sq == 60) {
                 if (state->castle_white_kingside &&
                     state->board[61] == EMPTY && state->board[62] == EMPTY &&

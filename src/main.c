@@ -11,7 +11,10 @@
 /* -----------------------------------------------------------------------
  * main
  * ----------------------------------------------------------------------- */
-// 
+// Two versions; the markers around them pick the one that is compiled:
+//   /*  ...  //*/   is a block comment (disabled),
+//   //* ...  //*/   is two line comments (enabled).
+// To swap them, write "//*" for the first opener and "/*" for the second.
 /*
 int main(void) {
     // g_variant = VARIANT_CLASSICAL;   // uncomment to play / test the classical rules
@@ -19,7 +22,7 @@ int main(void) {
     tt_clear();
     init_lmr();
 
-    // Example: perft from the standard starting position
+    // Example: perft from the "Kiwipete" position
     // perft_divide("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 1 1", 6);
 
     // Or a normal game:

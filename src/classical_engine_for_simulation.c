@@ -1,3 +1,18 @@
+// TODO(bug 5): this engine is a hybrid, not a clean classical engine:
+//   - generate_pseudo_legal_moves stops at the board edges (classical), but
+//     is_square_attacked wraps the columns around (cylindrical), so check,
+//     legality and castling are judged as if the a- and h-files touched;
+//   - castling also requires the rook's corner (and b1/b8 for queenside) to be
+//     unattacked, and does not check that the rook is still on its corner;
+//   - none of the step 7 fixes of ARCHITECTURE.md are here: capturing a rook
+//     on its corner keeps the castling right, en passant is not a capture for
+//     quiescence / LMR / move ordering, the TT drops the promotion of the best
+//     move, game_phase is negative at the start, null-move pruning tests the
+//     material balance instead of game_phase, negamax tests the wrong king
+//     after make_move, uci_search does not search the previous best move
+//     first, `go depth N` is ignored, isready clears the TT, and the unused
+//     variables gain / undo are still here.
+
 #if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L   // clock_gettime (POSIX wall clock)
 #endif
@@ -200,6 +215,9 @@ void init_lmr() {
  * Basic utilities
  * ----------------------------------------------------------------------- */
 
+// TODO(bug 5): this is the old rand64 that step 9 replaced in src/core/util.c:
+// the four rand() values overlap (XOR, shifts 15 apart, rand() gives 31 bits on
+// Linux), and on Windows (15-bit rand()) bits 60 to 63 are always 0.
 uint64_t rand64() {
     return ((uint64_t)rand() << 45) ^ ((uint64_t)rand() << 30)
          ^ ((uint64_t)rand() << 15) ^ rand();
@@ -277,6 +295,9 @@ Move string_to_move(char notation[5]) {
  * Updated incrementally in O(1) on every move (XOR is self-inverse).
  * ----------------------------------------------------------------------- */
 
+// TODO(bug 5): (rand64() << 32) | rand64() joins two overlapping numbers with |,
+// so bits 32 to 63 of every key are 1 three times out of four (undone in the
+// modular engine by step 9 of ARCHITECTURE.md).
 void init_zobrist() {
     memset(transposition_table, 0, sizeof(transposition_table));
     srand(12345);  // fixed seed → reproducible games
@@ -318,6 +339,7 @@ uint64_t compute_hash(GameState* state) {
  * Transposition table
  * ----------------------------------------------------------------------- */
 
+// TODO(bug 5): the entry has no promotion, so best_move->promotion is never set.
 bool tt_probe(uint64_t key, int depth, int alpha, int beta, int* found_score, Move* best_move){
     TTEntry entry = transposition_table[key % TT_SIZE];
 
@@ -488,6 +510,11 @@ Undo make_move(GameState* state, Move move) {
     if (state->castle_black_queenside) new_hash ^= zobrist_castling[3];
     if (state->en_passant_sq != -1) new_hash ^= zobrist_en_passant[COL_OF(state->en_passant_sq)];
     // Remove the piece from its origin square
+    // TODO(bug 2): piece_index returns -1 for an empty square and this XOR (like
+    // the ones for the en passant pawn, the destination, the promotion and the
+    // castling rook below) does not check it. It happens when handle_position
+    // forces a move from an empty square, or when castling with a rook that was
+    // captured on its corner (the castling right is kept, see bug 5).
     new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.from];
 
     // Capture
@@ -525,6 +552,7 @@ Undo make_move(GameState* state, Move move) {
     }
 
     // Update castling rights if a key piece moves
+    // TODO(bug 5): capturing a rook on its corner does not remove that castling right.
     if (moved_piece == 'K') state->castle_white_kingside = state->castle_white_queenside = 0;
     if (moved_piece == 'k') state->castle_black_kingside = state->castle_black_queenside = 0;
     if (moved_piece == 'R') {
@@ -615,11 +643,18 @@ void unmake_move(GameState* state, Move move, Undo undo) {
  * ----------------------------------------------------------------------- */
 
 // Returns true if target_sq is attacked by attacker_color
+// TODO(bug 5): columns are taken modulo 8 here (cylindrical geometry), while
+// generate_pseudo_legal_moves uses normal board edges.
 bool is_square_attacked(const GameState* state, int target_sq, int attacker_color) {
     int target_row = ROW_OF(target_sq);
     int target_col  = COL_OF(target_sq);
 
     // Pawns
+    // TODO(bug 17): target_row + pawn_dir is not bounds-checked. For a square on
+    // rank 1 attacked by white it is row 8 (board[64..71], past the board), and
+    // for a square on rank 8 attacked by black it is row -1 (board[-8..-1],
+    // before the start of GameState): out-of-bounds reads. Same code in
+    // src/movegen/cylindrical.c.
     char pawn    = (attacker_color == 0) ? 'P' : 'p';
     int  pawn_dir = (attacker_color == 0) ? 1 : -1; // Direction the pawn attacks from
     if (state->board[SQUARE(target_row + pawn_dir, (((target_col - 1) % 8) + 8) % 8)] == pawn) return true;
@@ -695,6 +730,9 @@ bool is_king_in_check(GameState* state, int color) {
  * ----------------------------------------------------------------------- */
 
 
+// TODO(bug 1): only checks the squares, the colors and king safety, not that the
+// piece can actually move like that (e2e5 is "legal"). Used by
+// filter_legal_moves, quiescence, handle_position and the human input of game_loop.
 bool is_legal(GameState* state, Move move) {
     
     if (move.from < 0 || move.from >= 64 || 
@@ -851,6 +889,9 @@ void generate_pseudo_legal_moves(GameState* state, MoveList* list) {
                 }
             }
             // Castling
+            // TODO(bug 5): the rook's corner (h1/a1/h8/a8) and b1/b8 must also be
+            // unattacked here, which normal rules do not require, attacks are
+            // detected with the wrap-around, and the rook itself is not checked.
             if (moved_piece == 'K' && from_sq == 60) {
                 if (state->castle_white_kingside &&
                     state->board[61] == EMPTY && state->board[62] == EMPTY &&
@@ -893,6 +934,8 @@ void filter_legal_moves(GameState* state, MoveList* list) {
  *
  * Order: TT move > MVV-LVA captures > killer moves > history
  * Good ordering shrinks the search tree considerably.
+ * TODO(bug 5): en passant is not seen as a capture, and the TT move is matched
+ * on from/to only (all four promotions of the same pawn move match it).
  * ----------------------------------------------------------------------- */
 
 int move_order_score(GameState* state, Move move, int depth, SearchInfo* info, Move tt_best_move)
@@ -962,6 +1005,9 @@ int phase_value(char piece) {
 
 int game_phase(GameState* state) {
     // 0 = opening/middlegame, 256 = endgame
+    // TODO(bug 5): the full set of pieces is worth 24, not 16, and the result is
+    // not clamped, so the phase is -128 at the start (negative until 8 points of
+    // material have left the board).
     int material = 0;
     for (int i = 0; i < 64; i++) {
         char p = state->board[i];
@@ -1162,6 +1208,10 @@ int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo* info) 
 
     //Null move pruning    
     
+    // TODO(bug 5): material_score is the material balance (white - black, kings
+    // included), not the amount of material, so this "endgame" test is true in
+    // any balanced position: null-move pruning only runs when one side is
+    // 13 pawns ahead. Step 7 uses game_phase instead.
     bool is_endgame = (abs(state->material_score) < 1300);
     if (!in_check && !is_endgame && depth >= 3) {
         state->side_to_move ^= 1;
@@ -1189,6 +1239,9 @@ int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo* info) 
         bool is_promotion = (c.promotion != '\0');
 
         Undo undo = make_move(state, c);
+        // TODO(bug 5): make_move has already switched sides, so this tests the
+        // opponent's king, not the king of the side that moved (negamax_uci
+        // gets it right with the color of the moved piece).
         if (is_king_in_check(state, state->side_to_move)) {
             unmake_move(state, c, undo);
             continue;
@@ -1365,6 +1418,7 @@ void game_loop(char* fen, int depth, int ai_color) {
             if (scanf("%5s", input) != 1) break;
 
             Move player_move = string_to_move(input);
+            // TODO(bug 1): is_legal accepts moves the piece cannot make (e.g. e2e5).
             if (!is_legal(&state, player_move)) {
                 printf("Invalid move!\n");
                 continue;
@@ -1452,6 +1506,11 @@ int quiescence_uci(GameState* state, int alpha, int beta,int depth) {
         if (state->board[c.to] == EMPTY && !c.promotion) continue;
 
         int color = piece_color(state->board[c.from]);
+        // TODO(bug 5): piece_value is signed (negative for black pieces) while
+        // score is from the side to move's point of view, so when white captures,
+        // gain is negative and the capture is pruned whenever score + gain + 100
+        // < alpha (e.g. any capture of a black piece worth more than a pawn, since
+        // alpha >= score here). src/search/search.c uses abs() (and 100 for en passant).
         int gain = piece_value(state->board[c.to]);
         if (score + gain + 100 < alpha) continue;  // prune: gain too small
         Undo undo = make_move(state, c);
@@ -1504,6 +1563,7 @@ int negamax_uci(GameState* state, int depth, int alpha, int beta, SearchInfo* in
 
     bool in_check = is_king_in_check(state, state->side_to_move);
 
+    // TODO(bug 5): material balance instead of game_phase (see negamax).
     bool is_endgame = (abs(state->material_score) < 1300);
     if (!in_check && !is_endgame && depth >= 3 && !g_stop) {
         state->side_to_move ^= 1;
@@ -1613,6 +1673,7 @@ Move uci_search(int max_depth, long long limit_ms) {
 
     Move best = list.moves[0];
 
+    // TODO(bug 5): the previous iteration's best move is not searched first.
     for (int prof = 1; prof <= max_depth && !g_stop; prof++) {
 
         // Do not start a new depth if 60% of the budget is already used
@@ -1639,6 +1700,10 @@ Move uci_search(int max_depth, long long limit_ms) {
             long long nps     = elapsed > 0 ? g_nodes * 1000 / elapsed : 0;
             char pv[6];
             if (abs(best_score) >= 19000) {
+                // TODO(bug 12): mate scores are 20000 - (MAX_DEPTH - remaining depth),
+                // not 20000 - plies to mate, so this prints a wrong distance
+                // (e.g. "mate 49" for a mate in 1 found at depth 3).
+                // Same code in src/search/search.c.
                 int mate_in = (20000 - abs(best_score) + 1) / 2;
                 printf("info depth %d score mate %d nodes %lld time %lld nps %lld pv %s\n",
                        prof, best_score > 0 ? mate_in : -mate_in,
@@ -1658,11 +1723,14 @@ Move uci_search(int max_depth, long long limit_ms) {
 void handle_uci() {
     printf("id name JP 1.0\n");
     printf("id author JP\n");
+    // TODO(bug 5): the Hash option is advertised, but there is no setoption
+    // handler: the TT always has TT_SIZE entries.
     printf("option name Hash type spin default 64 min 1 max 1024\n");
     printf("uciok\n");
     fflush(stdout);
 }
 
+// TODO(bug 5): init_zobrist also clears the TT, so every "isready" empties it.
 void handle_isready() {
     init_zobrist();
     printf("readyok\n");
@@ -1710,6 +1778,11 @@ void handle_position(const char* line) {
             Undo undo;
             // Play the move without checking legality to stay in sync
             // even if the move comes from a cylindrical board
+            // TODO(bug 6): nothing checks the move before make_move. "0000"
+            // (which tools/simulate_match.py puts in the move list after refusing
+            // a king capture) gives from = to = 15 (h7) in string_to_move, so
+            // make_move removes whatever stands on h7 (or indexes zobrist_pieces
+            // with -1 if h7 is empty, bug 2) and passes the turn.
             if (is_legal(&g_state, c))
                 make_move(&g_state, c);
             else {
@@ -1740,10 +1813,14 @@ void handle_go(const char* line) {
 
     long long limit_ms = 0;
 
+    // TODO(bug 5): every branch below sets depth = MAX_DEPTH, so "go depth N"
+    // is ignored (without a clock it searches for the 3 s default budget).
     if (infinite) {
         limit_ms = 0;
         depth     = MAX_DEPTH;
     } else if (movetime > 0) {
+        // TODO(bug 10): with movetime <= 50, limit_ms is <= 0, which means "no time
+        // limit": the search runs to MAX_DEPTH. Same code in src/uci/uci.c.
         limit_ms = movetime - 50;   // 50 ms margin for overhead
         depth     = MAX_DEPTH;
     } else {
@@ -1776,6 +1853,9 @@ void handle_stop() {
     g_stop = true;
 }
 
+// TODO(bug 8): the search runs in this same thread, so commands are only read
+// between searches: "stop" cannot interrupt a search, and "go infinite"
+// (no time limit, depth MAX_DEPTH) never returns in practice.
 void uci_loop() {
     char line[4096];
     setbuf(stdout, NULL);
@@ -1843,6 +1923,7 @@ void perft_divide(char* fen, int max_depth) {
         clock_t end = clock();
 
         long long millis = (long long)(end - start) * 1000 / CLOCKS_PER_SEC;
+        // TODO(bug 3): %llu for a uint64_t (-Wformat warning); PRIu64 from <inttypes.h>.
         printf("  %-8d %-20llu %-15d %lld ms\n", d, nodes, root_move_count, millis);
     }
     printf("------------------------------------------------------------\n");
@@ -1856,7 +1937,7 @@ void perft_divide(char* fen, int max_depth) {
 int main() {
     init_zobrist();
 
-    // Example: perft from the standard starting position
+    // Example: perft from the "Kiwipete" test position
     perft_divide("r3k2r/p1ppqpb1/bn2pnp1/3PN3/1p2P3/2N2Q1p/PPPBBPPP/R3K2R w KQkq - 1 1", 6);
 
     // Or a normal game:
@@ -1867,7 +1948,7 @@ int main() {
 
 //*
 int main() {
-    // Print hash of initial position to verify consistency
+    // UCI mode (used by tools/simulate_match.py)
     init_zobrist();
     init_lmr();
     uci_loop();

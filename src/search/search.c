@@ -45,14 +45,14 @@ static int quiescence(GameState* state, int alpha, int beta,int depth) {
     generate_pseudo_legal_moves(state, &list);
 
     for (int i = 0; i < list.count; i++) {
-        Move c = list.moves[i];
-        if (!is_capture_move(state, c) && !c.promotion) continue;  // filter before playing
+        Move move = list.moves[i];
+        if (!is_capture_move(state, move) && !move.promotion) continue;  // filter before playing
 
-        if (!is_legal(state, c)) continue;  // filter after the move (exposes the king)
-        Undo undo = make_move(state, c);
+        if (!is_legal(state, move)) continue;  // filter after the move (exposes the king)
+        Undo undo = make_move(state, move);
         
         int capture_score = -quiescence(state, -beta, -alpha,depth-1);
-        unmake_move(state, c, undo);
+        unmake_move(state, move, undo);
 
         if (capture_score >= beta) return beta;
         if (capture_score > alpha) alpha = capture_score;
@@ -77,7 +77,7 @@ static int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo*
 
     if (list.count == 0) {
         if (is_king_in_check(state, state->side_to_move))
-            return -20000 + (MAX_DEPTH - depth);            // fastest mate
+            return -20000 + (MAX_DEPTH - depth);            // mated: a mate found with more depth left (closer to the root) scores lower
         return 0;  // stalemate
     }
 
@@ -90,7 +90,8 @@ static int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo*
 
     bool in_check = is_king_in_check(state, state->side_to_move);
 
-    //Null move pruning    
+    // Null move pruning: pass the turn; if a reduced search still fails high, cut.
+    // Skipped in check and in the endgame (game_phase > 192 of 256), where zugzwang is common.
     
     bool is_endgame = (game_phase(state) > 192);
     if (!in_check && !is_endgame && depth >= 3) {
@@ -114,14 +115,14 @@ static int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo*
     
 
     for (int i = 0; i < list.count; i++) {
-        Move c         = list.moves[i];
-        bool is_capture = is_capture_move(state, c);
-        bool is_promotion = (c.promotion != '\0');
+        Move move         = list.moves[i];
+        bool is_capture = is_capture_move(state, move);
+        bool is_promotion = (move.promotion != '\0');
 
-        int color = piece_color(state->board[c.from]);
-        Undo undo = make_move(state, c);
+        int color = piece_color(state->board[move.from]);
+        Undo undo = make_move(state, move);
         if (is_king_in_check(state, color)) {
-            unmake_move(state, c, undo);
+            unmake_move(state, move, undo);
             continue;
         }
         legal_count++;
@@ -138,7 +139,7 @@ static int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo*
             if (reduction > depth - 1) reduction = depth - 1;
 
             // History adjustments
-            int history_score = info->history[c.from][c.to];
+            int history_score = info->history[move.from][move.to];
             if (history_score > 2000) reduction--; // good history move → reduce less
             if (history_score < -2000) reduction++; // bad history move → reduce more
             if (reduction < 0) reduction = 0;
@@ -152,22 +153,22 @@ static int negamax(GameState* state, int depth, int alpha, int beta, SearchInfo*
             score = -negamax(state, depth - 1, -beta, -alpha , info);
         }
 
-        unmake_move(state, c, undo);
+        unmake_move(state, move, undo);
 
-        if (score > best_score) { best_score = score; best_move = c; }
+        if (score > best_score) { best_score = score; best_move = move; }
         if (score > alpha)            alpha = score;
 
 
         if (alpha >= beta) {
             // Beta cutoff: remember the killer move and the history
             if (depth < MAX_DEPTH && undo.captured_piece == EMPTY) {
-                if (!(info->killer_moves[depth][0].from == c.from &&
-                      info->killer_moves[depth][0].to          == c.to)) {
+                if (!(info->killer_moves[depth][0].from == move.from &&
+                      info->killer_moves[depth][0].to          == move.to)) {
                     info->killer_moves[depth][1] = info->killer_moves[depth][0];
-                    info->killer_moves[depth][0] = c;
+                    info->killer_moves[depth][0] = move;
                 }
             }
-            info->history[c.from][c.to] += depth * depth;
+            info->history[move.from][move.to] += depth * depth;
             break;
         }
     }
@@ -205,7 +206,7 @@ Move find_best_move(GameState* state, int max_depth) {
     // Iterative deepening: the result of each depth
     // improves the ordering of the next one through the TT
     for (int depth = 1; depth <= max_depth; depth++) {
-        clock_t start_ms = clock();
+        clock_t start_clock = clock();
 
         Move iter_best_move = list.moves[0];
         int  best_score = -INF_SCORE;
@@ -218,20 +219,20 @@ Move find_best_move(GameState* state, int max_depth) {
         int alpha_root = -INF_SCORE;
 
         for (int i = 0; i < list.count; i++) {
-            Move c          = list.moves[i];
-            Undo undo = make_move(state, c);
+            Move move          = list.moves[i];
+            Undo undo = make_move(state, move);
             int score       = -negamax(state, depth - 1, -INF_SCORE, -alpha_root, &info);
-            unmake_move(state, c, undo);
+            unmake_move(state, move, undo);
             if (score > best_score) {
                 best_score = score;
-                iter_best_move = c;
+                iter_best_move = move;
                 alpha_root     = score;  // tighten the window as we find better moves
             }
         }
 
-        clock_t end_ms = clock();
+        clock_t end_clock = clock();
         best = iter_best_move;
-        long long millis = (long long)(end_ms - start_ms) * 1000 / CLOCKS_PER_SEC;
+        long long millis = (long long)(end_clock - start_clock) * 1000 / CLOCKS_PER_SEC;
 
         char notation[6];
         printf("  depth %2d : %s  (%+d)",
@@ -280,19 +281,21 @@ static int quiescence_uci(GameState* state, int alpha, int beta,int depth) {
 
     for (int i = 0; i < list.count; i++) {
         if (g_stop) break;             // <-- also check mid-loop
-        Move c = list.moves[i];
-        if (!is_capture_move(state, c) && !c.promotion) continue;
+        Move move = list.moves[i];
+        if (!is_capture_move(state, move) && !move.promotion) continue;
 
-        int color = piece_color(state->board[c.from]);
-        int gain = is_en_passant(state, c) ? 100 : abs(piece_value(state->board[c.to]));
-        if (score + gain + 100 < alpha) continue;  // prune: gain too small
-        Undo undo = make_move(state, c);
+        int color = piece_color(state->board[move.from]);
+        int gain = is_en_passant(state, move) ? 100 : abs(piece_value(state->board[move.to]));
+        // Delta pruning: skip the move if even winning `gain` (+100 margin) cannot raise alpha
+        // TODO(bug 13): `gain` ignores the promotion: a quiet promotion has gain 0, so it is pruned whenever score + 100 < alpha, and quiescence misses promotions when behind.
+        if (score + gain + 100 < alpha) continue;
+        Undo undo = make_move(state, move);
         if (is_king_in_check(state, color)) {
-            unmake_move(state, c, undo);
+            unmake_move(state, move, undo);
             continue;  // illegal move (king in check), ignore
         }
         int capture_score = -quiescence_uci(state, -beta, -alpha,depth-1);
-        unmake_move(state, c, undo);
+        unmake_move(state, move, undo);
 
         if (capture_score >= beta) return beta;
         if (capture_score > alpha) alpha = capture_score;
@@ -358,14 +361,14 @@ static int negamax_uci(GameState* state, int depth, int alpha, int beta, SearchI
 
     for (int i = 0; i < list.count; i++) {
         if (g_stop) break;
-        Move c          = list.moves[i];
-        bool is_capture = is_capture_move(state, c);
-        bool is_promotion = (c.promotion != '\0');
+        Move move          = list.moves[i];
+        bool is_capture = is_capture_move(state, move);
+        bool is_promotion = (move.promotion != '\0');
 
-        int color = piece_color(state->board[c.from]);
-        Undo undo = make_move(state, c);
+        int color = piece_color(state->board[move.from]);
+        Undo undo = make_move(state, move);
         if (is_king_in_check(state, color)) {
-            unmake_move(state, c, undo);
+            unmake_move(state, move, undo);
             continue;  // illegal move (king in check), ignore
         }
         legal_count++;
@@ -382,7 +385,7 @@ static int negamax_uci(GameState* state, int depth, int alpha, int beta, SearchI
             if (reduction > depth - 1) reduction = depth - 1;
 
             // History adjustments
-            int history_score = info->history[c.from][c.to];
+            int history_score = info->history[move.from][move.to];
             if (history_score > 2000) reduction--; // good history move → reduce less
             if (history_score < -2000) reduction++; // bad history move → reduce more
             if (reduction < 0) reduction = 0;
@@ -396,19 +399,19 @@ static int negamax_uci(GameState* state, int depth, int alpha, int beta, SearchI
             score = -negamax_uci(state, depth - 1, -beta, -alpha , info);
         }
 
-        unmake_move(state, c, undo);
+        unmake_move(state, move, undo);
 
-        if (score > best_score) { best_score = score; best_move = c; }
+        if (score > best_score) { best_score = score; best_move = move; }
         if (score > alpha)            alpha = score;
         if (alpha >= beta) {
             if ( undo.captured_piece == EMPTY) {
-                if (!(info->killer_moves[depth][0].from == c.from &&
-                      info->killer_moves[depth][0].to          == c.to)) {
+                if (!(info->killer_moves[depth][0].from == move.from &&
+                      info->killer_moves[depth][0].to          == move.to)) {
                     info->killer_moves[depth][1] = info->killer_moves[depth][0];
-                    info->killer_moves[depth][0] = c;
+                    info->killer_moves[depth][0] = move;
                 }
             }
-            info->history[c.from][c.to] += depth * depth;
+            info->history[move.from][move.to] += depth * depth;
             break;
         }
     }
@@ -420,7 +423,7 @@ static int negamax_uci(GameState* state, int depth, int alpha, int beta, SearchI
     
     BoundType bound_type = (best_score <= original_alpha) ? UPPER_BOUND
                          : (best_score >= beta)              ? LOWER_BOUND : EXACT;
-    if (!g_stop)
+    if (!g_stop)   // an interrupted search returns unreliable scores: do not store them
         tt_store(key, depth, best_score, bound_type, best_move);
 
     
@@ -445,7 +448,7 @@ Move uci_search(int max_depth, long long limit_ms) {
 
     Move best = list.moves[0];
 
-    for (int prof = 1; prof <= max_depth && !g_stop; prof++) {
+    for (int depth = 1; depth <= max_depth && !g_stop; depth++) {
 
         // Do not start a new depth if 60% of the budget is already used
         if (limit_ms > 0 && current_time_ms() - g_start_ms > limit_ms * 60 / 100)
@@ -455,13 +458,13 @@ Move uci_search(int max_depth, long long limit_ms) {
         Move iter_best_move = list.moves[0];
 
         for (int i = 0; i < list.count && !g_stop; i++) {
-            Move c          = list.moves[i];
-            Undo undo = make_move(&g_state, c);
-            int score       = -negamax_uci(&g_state, prof - 1, -INF_SCORE, INF_SCORE, &info);
-            unmake_move(&g_state, c, undo);
+            Move move          = list.moves[i];
+            Undo undo = make_move(&g_state, move);
+            int score       = -negamax_uci(&g_state, depth - 1, -INF_SCORE, INF_SCORE, &info);
+            unmake_move(&g_state, move, undo);
             if (!g_stop && score > best_score) {
                 best_score = score;
-                iter_best_move = c;
+                iter_best_move = move;
             }
         }
 
@@ -481,13 +484,14 @@ Move uci_search(int max_depth, long long limit_ms) {
             long long nps     = elapsed > 0 ? g_nodes * 1000 / elapsed : 0;
             char pv[6];
             if (abs(best_score) >= 19000) {
+                // TODO(bug 12): mate scores are -20000 + (MAX_DEPTH - remaining depth), not plies from the root, so this is not the mate distance: a mate in 1 found at depth 2 gives 19901 -> "score mate 50". The TT stores and returns these scores unadjusted too.
                 int mate_in = (20000 - abs(best_score) + 1) / 2;
                 printf("info depth %d score mate %d nodes %lld time %lld nps %lld pv %s\n",
-                       prof, best_score > 0 ? mate_in : -mate_in,
+                       depth, best_score > 0 ? mate_in : -mate_in,
                        g_nodes, elapsed, nps, move_to_string(best, pv));
             } else {
                 printf("info depth %d score cp %d nodes %lld time %lld nps %lld pv %s\n",
-                       prof, best_score,
+                       depth, best_score,
                        g_nodes, elapsed, nps, move_to_string(best, pv));
             }
             fflush(stdout);

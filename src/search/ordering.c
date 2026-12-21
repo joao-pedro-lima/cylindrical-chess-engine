@@ -33,6 +33,7 @@ static int move_order_score(GameState* state, Move move, int depth, SearchInfo* 
             info->killer_moves[depth][1].to          == move.to) return 8000;
     }
 
+    // TODO(bug 14): history only grows (+= depth * depth per cutoff, never capped, scaled or aged during a search), so a quiet move can pass 8000-10000 and even 100000 and be sorted above killers, captures or the TT move, breaking the order above.
     return info->history[move.from][move.to];
 }
 
@@ -43,8 +44,8 @@ void sort_moves(GameState* state, MoveList* list, int depth, SearchInfo* info, M
         int best_idx   = i;
         int best_score = move_order_score(state, list->moves[i], depth, info, tt_best_move);
         for (int j = i + 1; j < list->count; j++) {
-            int s = move_order_score(state, list->moves[j], depth, info, tt_best_move);
-            if (s > best_score) { best_score = s; best_idx = j; }
+            int score = move_order_score(state, list->moves[j], depth, info, tt_best_move);
+            if (score > best_score) { best_score = score; best_idx = j; }
         }
         if (best_idx != i) {
             Move tmp               = list->moves[i];

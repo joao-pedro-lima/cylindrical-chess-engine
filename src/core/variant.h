@@ -7,7 +7,8 @@
  * Rules variant
  *
  * The engine plays both variants; the only code that depends on it is
- * move generation (movegen/) and the evaluation tables (eval/).
+ * move generation (movegen/) and the evaluation (eval/: the tables and
+ * the mobility geometry).
  *   VARIANT_CYLINDRICAL: the a-file and the h-file are adjacent (wrap-around)
  *   VARIANT_CLASSICAL:   normal chess board
  * ----------------------------------------------------------------------- */

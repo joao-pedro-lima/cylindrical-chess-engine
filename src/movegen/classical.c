@@ -18,30 +18,30 @@ bool classical_is_square_attacked(const GameState* state, int target_sq, int att
     // Pawns
     char pawn = (attacker_color == 0) ? 'P' : 'p';
     int  dir  = (attacker_color == 0) ? -1     :  1;
-    int  l    = target_row - dir;
-    if (l >= 0 && l < 8) {
-        if (target_col > 0 && state->board[SQUARE(l, target_col - 1)] == pawn) return true;
-        if (target_col < 7 && state->board[SQUARE(l, target_col + 1)] == pawn) return true;
+    int  pawn_row = target_row - dir;
+    if (pawn_row >= 0 && pawn_row < 8) {
+        if (target_col > 0 && state->board[SQUARE(pawn_row, target_col - 1)] == pawn) return true;
+        if (target_col < 7 && state->board[SQUARE(pawn_row, target_col + 1)] == pawn) return true;
     }
 
     // Knights
     char knight = (attacker_color == 0) ? 'N' : 'n';
     int knight_jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
     for (int i = 0; i < 8; i++) {
-        int ls = target_row + knight_jumps[i][0];
-        int cs = target_col  + knight_jumps[i][1];
-        if (ls >= 0 && ls < 8 && cs >= 0 && cs < 8)
-            if (state->board[SQUARE(ls, cs)] == knight) return true;
+        int jump_row = target_row + knight_jumps[i][0];
+        int jump_col = target_col  + knight_jumps[i][1];
+        if (jump_row >= 0 && jump_row < 8 && jump_col >= 0 && jump_col < 8)
+            if (state->board[SQUARE(jump_row, jump_col)] == knight) return true;
     }
 
     // King
     char king = (attacker_color == 0) ? 'K' : 'k';
-    for (int dl = -1; dl <= 1; dl++)
-        for (int dc = -1; dc <= 1; dc++) {
-            if (dl == 0 && dc == 0) continue;
-            int lk = target_row + dl, ck = target_col + dc;
-            if (lk >= 0 && lk < 8 && ck >= 0 && ck < 8)
-                if (state->board[SQUARE(lk, ck)] == king) return true;
+    for (int drow = -1; drow <= 1; drow++)
+        for (int dcol = -1; dcol <= 1; dcol++) {
+            if (drow == 0 && dcol == 0) continue;
+            int row = target_row + drow, col = target_col + dcol;
+            if (row >= 0 && row < 8 && col >= 0 && col < 8)
+                if (state->board[SQUARE(row, col)] == king) return true;
         }
 
     // Rooks / Queens (rows and columns)
@@ -50,9 +50,9 @@ bool classical_is_square_attacked(const GameState* state, int target_sq, int att
     int orthogonal_directions[4] = {-8, 8, -1, 1};
     for (int d = 0; d < 4; d++) {
         int step = orthogonal_directions[d];
-        for (int cs = target_sq + step; cs >= 0 && cs < 64; cs += step) {
-            if ((step == -1 || step == 1) && ROW_OF(cs) != ROW_OF(cs - step)) break;
-            char found = state->board[cs];
+        for (int sq = target_sq + step; sq >= 0 && sq < 64; sq += step) {
+            if ((step == -1 || step == 1) && ROW_OF(sq) != ROW_OF(sq - step)) break;
+            char found = state->board[sq];
             if (found != EMPTY) {
                 if (found == rook || found == queen) return true;
                 break;
@@ -65,9 +65,9 @@ bool classical_is_square_attacked(const GameState* state, int target_sq, int att
     int diagonal_directions[4] = {-9, -7, 7, 9};
     for (int d = 0; d < 4; d++) {
         int step = diagonal_directions[d];
-        for (int cs = target_sq + step; cs >= 0 && cs < 64; cs += step) {
-            if (abs(COL_OF(cs) - COL_OF(cs - step)) != 1) break;
-            char found = state->board[cs];
+        for (int sq = target_sq + step; sq >= 0 && sq < 64; sq += step) {
+            if (abs(COL_OF(sq) - COL_OF(sq - step)) != 1) break;
+            char found = state->board[sq];
             if (found != EMPTY) {
                 if (found == bishop || found == queen) return true;
                 break;
@@ -137,16 +137,16 @@ void classical_generate_pseudo_legal_moves(GameState* state, MoveList* list) {
             if (to_row == 0 || to_row == 7) {
                 char promotions[4] = {'Q', 'R', 'B', 'N'};
                 for (int i = 0; i < 4; i++) {
-                    char pp = (color == 0) ? promotions[i] : to_lower(promotions[i]);
-                    int ca = from_sq + direction * 8;
-                    if (ca >= 0 && ca < 64 && state->board[ca] == EMPTY)
-                        list->moves[list->count++] = (Move){from_sq, ca, pp};
+                    char promo_piece = (color == 0) ? promotions[i] : to_lower(promotions[i]);
+                    int push_sq = from_sq + direction * 8;
+                    if (push_sq >= 0 && push_sq < 64 && state->board[push_sq] == EMPTY)
+                        list->moves[list->count++] = (Move){from_sq, push_sq, promo_piece};
                     for (int col_dir = -1; col_dir <= 1; col_dir += 2) {
                         if (from_col + col_dir < 0 || from_col + col_dir > 7) continue;
-                        int cc = from_sq + direction * 8 + col_dir;
-                        if (cc >= 0 && cc < 64 && state->board[cc] != EMPTY &&
-                            piece_color(state->board[cc]) != state->side_to_move)
-                            list->moves[list->count++] = (Move){from_sq, cc, pp};
+                        int capture_sq = from_sq + direction * 8 + col_dir;
+                        if (capture_sq >= 0 && capture_sq < 64 && state->board[capture_sq] != EMPTY &&
+                            piece_color(state->board[capture_sq]) != state->side_to_move)
+                            list->moves[list->count++] = (Move){from_sq, capture_sq, promo_piece};
                     }
                 }
             }
@@ -154,66 +154,66 @@ void classical_generate_pseudo_legal_moves(GameState* state, MoveList* list) {
         else if (moved_piece == 'R' || moved_piece == 'r') {
             int directions[4][2] = {{0,1},{0,-1},{1,0},{-1,0}};
             for (int d = 0; d < 4; d++) {
-                for (int l = from_row + directions[d][0], c = from_col + directions[d][1];
-                     l >= 0 && l < 8 && c >= 0 && c < 8;
-                     l += directions[d][0], c += directions[d][1])
+                for (int row = from_row + directions[d][0], col = from_col + directions[d][1];
+                     row >= 0 && row < 8 && col >= 0 && col < 8;
+                     row += directions[d][0], col += directions[d][1])
                 {
-                    int ca = SQUARE(l, c);
-                    if (state->board[ca] == EMPTY || piece_color(state->board[ca]) != state->side_to_move)
-                        list->moves[list->count++] = (Move){from_sq, ca, '\0'};
-                    if (state->board[ca] != EMPTY) break;
+                    int to_sq = SQUARE(row, col);
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
+                    if (state->board[to_sq] != EMPTY) break;
                 }
             }
         }
         else if (moved_piece == 'N' || moved_piece == 'n') {
             int jumps[8][2] = {{2,1},{2,-1},{1,2},{1,-2},{-1,2},{-1,-2},{-2,1},{-2,-1}};
             for (int i = 0; i < 8; i++) {
-                int l = from_row + jumps[i][0], c = from_col + jumps[i][1];
-                if (l < 0 || l > 7 || c < 0 || c > 7) continue;
-                int ca = SQUARE(l, c);
-                if (state->board[ca] == EMPTY || piece_color(state->board[ca]) != state->side_to_move)
-                    list->moves[list->count++] = (Move){from_sq, ca, '\0'};
+                int row = from_row + jumps[i][0], col = from_col + jumps[i][1];
+                if (row < 0 || row > 7 || col < 0 || col > 7) continue;
+                int to_sq = SQUARE(row, col);
+                if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                    list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
             }
         }
 
         else if (moved_piece == 'B' || moved_piece == 'b') {
             int directions[4][2] = {{1,1},{1,-1},{-1,1},{-1,-1}};
             for (int d = 0; d < 4; d++) {
-                for (int l = from_row + directions[d][0], c = from_col + directions[d][1];
-                     l >= 0 && l < 8 && c >= 0 && c < 8;
-                     l += directions[d][0], c += directions[d][1])
+                for (int row = from_row + directions[d][0], col = from_col + directions[d][1];
+                     row >= 0 && row < 8 && col >= 0 && col < 8;
+                     row += directions[d][0], col += directions[d][1])
                 {
-                    int ca = SQUARE(l, c);
-                    if (state->board[ca] == EMPTY || piece_color(state->board[ca]) != state->side_to_move)
-                        list->moves[list->count++] = (Move){from_sq, ca, '\0'};
-                    if (state->board[ca] != EMPTY) break;
+                    int to_sq = SQUARE(row, col);
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
+                    if (state->board[to_sq] != EMPTY) break;
                 }
             }
         }
         else if (moved_piece == 'Q' || moved_piece == 'q') {
             int directions[8][2] = {{0,1},{0,-1},{1,0},{-1,0},{1,1},{1,-1},{-1,1},{-1,-1}};
             for (int d = 0; d < 8; d++) {
-                for (int l = from_row + directions[d][0], c = from_col + directions[d][1];
-                     l >= 0 && l < 8 && c >= 0 && c < 8;
-                     l += directions[d][0], c += directions[d][1])
+                for (int row = from_row + directions[d][0], col = from_col + directions[d][1];
+                     row >= 0 && row < 8 && col >= 0 && col < 8;
+                     row += directions[d][0], col += directions[d][1])
                 {
-                    int ca = SQUARE(l, c);
-                    if (state->board[ca] == EMPTY || piece_color(state->board[ca]) != state->side_to_move)
-                        list->moves[list->count++] = (Move){from_sq, ca, '\0'};
-                    if (state->board[ca] != EMPTY) break;
+                    int to_sq = SQUARE(row, col);
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
+                    if (state->board[to_sq] != EMPTY) break;
                 }
             }
         }
 
         else if (moved_piece == 'K' || moved_piece == 'k') {
-            for (int dl = -1; dl <= 1; dl++) {
-                for (int dc = -1; dc <= 1; dc++) {
-                    if (dl == 0 && dc == 0) continue;
-                    int l = from_row + dl, c = from_col + dc;
-                    if (l < 0 || l > 7 || c < 0 || c > 7) continue;
-                    int ca = SQUARE(l, c);
-                    if (state->board[ca] == EMPTY || piece_color(state->board[ca]) != state->side_to_move)
-                        list->moves[list->count++] = (Move){from_sq, ca, '\0'};
+            for (int drow = -1; drow <= 1; drow++) {
+                for (int dcol = -1; dcol <= 1; dcol++) {
+                    if (drow == 0 && dcol == 0) continue;
+                    int row = from_row + drow, col = from_col + dcol;
+                    if (row < 0 || row > 7 || col < 0 || col > 7) continue;
+                    int to_sq = SQUARE(row, col);
+                    if (state->board[to_sq] == EMPTY || piece_color(state->board[to_sq]) != state->side_to_move)
+                        list->moves[list->count++] = (Move){from_sq, to_sq, '\0'};
                 }
             }
             // Castling

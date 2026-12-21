@@ -27,6 +27,8 @@ class MoteurUCI:
         self.proc.stdin.write(msg + "\n")
         self.proc.stdin.flush()
 
+    # TODO(bug 20): readline() blocks, so the timeout is only checked between two
+    # lines: an engine that stays silent hangs the script (same in demander_coup).
     def _attendre(self, mot_cle, timeout=5.0):
         debut = time.time()
         while time.time() - debut < timeout:
@@ -61,6 +63,10 @@ class MoteurUCI:
                     
                     if piece_destination in ['K', 'k']:
                         print(f"  ⚠️  {self.nom}: Coup {coup} refusé (capture de roi détectée)")
+                        # TODO(bug 21): jouer_partie only ends the game on None, so "0000"
+                        # is played as a move: appended to historique (sent to both engines
+                        # in the next "position ... moves", where string_to_move reads it as
+                        # h7h7) while appliquer_coup rejects it, and the turn passes.
                         return "0000"  # Force "pas de coup valide"
                 
                 return None if coup == "0000" else coup
@@ -154,6 +160,12 @@ class Plateau:
             return 'blanc'  # Noir n'a plus de roi → Blanc gagne
         return None
     
+    # TODO(bug 22): only moves the piece from one square to the other: castling
+    # leaves the rook in its corner, en passant leaves the captured pawn, and
+    # every promotion becomes a queen (coup_str[4] is ignored). The board then
+    # differs from the engines' boards, and roi_capture, detecter_repetition
+    # (which also ignores the side to move) and detecter_insuffisance_materiel,
+    # as well as the king-capture check in demander_coup, all read this board.
     def appliquer_coup(self, coup_str):
         """Applique un coup au format UCI (ex: 'e2e4')"""
         if len(coup_str) < 4:

@@ -55,6 +55,8 @@ char* move_to_string(Move move, char* buffer) {
     buffer[2] = 'a' + COL_OF(move.to);
     buffer[3] = '8' - ROW_OF(move.to);
     if (move.promotion) {
+        // TODO(bug 7): the promotion is copied as stored, and movegen stores white promotions in uppercase, so
+        // a white promotion is sent as "e7e8Q" (bestmove, info pv); UCI expects lowercase and strict parsers reject it.
         buffer[4] = move.promotion;
         buffer[5] = '\0';
     } else {
@@ -63,6 +65,9 @@ char* move_to_string(Move move, char* buffer) {
     return buffer;
 }
 
+// No validation: squares can be out of range (is_legal checks them)
+// TODO(bug 16): the length is not checked either: an input shorter than 4 chars is read past its '\0'
+// (indeterminate bytes of game_loop's input[], or whatever follows the token in a UCI line).
 Move string_to_move(const char* notation) {
     Move move;
     move.from = SQUARE('8' - notation[1], notation[0] - 'a');
@@ -82,6 +87,8 @@ Move string_to_move(const char* notation) {
 uint64_t rand64(void) {
     uint64_t r = 0;
     for (int shift = 0; shift < 64; shift += 15)
+        // TODO(bug 4): rand()'s sequence differs between Windows and Linux, so the Zobrist keys, and the hash
+        // of every position, differ per OS; a self-contained generator (e.g. splitmix64) would fix it.
         r |= (uint64_t)(rand() & 0x7FFF) << shift;
     return r;
 }

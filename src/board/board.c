@@ -156,6 +156,9 @@ Undo make_move(GameState* state, Move move) {
     }
 
 
+    // TODO(bug 18): trusts that a pawn of the other side is there. With a FEN whose en passant square has no
+    // such pawn behind it, this removes whatever is on that square (or nothing), and unmake_move then puts
+    // a pawn there that was never on the board. With piece_key the hash stays right, but the board does not.
     if ((moved_piece == 'P' || moved_piece == 'p')
         && undo.captured_piece == EMPTY
         && move.to == state->en_passant_sq
@@ -203,6 +206,10 @@ Undo make_move(GameState* state, Move move) {
     }
 
     // Castling: also move the rook
+    // TODO(bug 18): trusts that the rook is on its corner. With a FEN that gives a castling right but has no
+    // rook there (and cylindrical.c does not check it, nor is_legal for outside moves), castle_rook_piece is
+    // EMPTY and this "moves" an empty square: the king castles without a rook (or a piece on the corner that
+    // is not a rook is moved). With piece_key the hash stays right, but the board does not.
     if (moved_piece == 'K' && move.from == 60 && abs(move.to - move.from) == 2) {
         if (move.to == 62) { undo.castle_rook_from = 63; undo.castle_rook_to = 61; }
         else                 { undo.castle_rook_from = 56; undo.castle_rook_to = 59; }

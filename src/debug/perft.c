@@ -6,7 +6,7 @@
 #include "movegen/movegen.h"
 
 // ======================================================================================================================================
-// PERFT — Legal node counting (move generation test)
+// PERFT — Leaf node counting (move generation test)
 // ======================================================================================================================================
 
 // Recursively counts the number of legal positions at exactly `depth` plies.
@@ -30,9 +30,10 @@ uint64_t perft(GameState* state, int depth) {
 }
 
 // Prints, for each depth from 1 to `max_depth`:
-//   - the number of legal moves at the root (depth 1)
-//   - the total number of nodes searched
-//   - the elapsed time
+//   - the number of leaf nodes at that depth (perft)
+//   - the number of legal moves at the root (the same on every line)
+//   - the CPU time taken (clock())
+// Despite the name, it does not "divide" (no per-root-move breakdown).
 void perft_divide(char* fen, int max_depth) {
     GameState state;
     load_fen(&state, fen);
@@ -48,13 +49,15 @@ void perft_divide(char* fen, int max_depth) {
     filter_legal_moves(&state, &root_moves);
     int root_move_count = root_moves.count;
 
-    for (int d = 1; d <= max_depth; d++) {
+    for (int depth = 1; depth <= max_depth; depth++) {
         clock_t start = clock();
-        uint64_t nodes = perft(&state, d);
+        uint64_t nodes = perft(&state, depth);
         clock_t end = clock();
 
         long long millis = (long long)(end - start) * 1000 / CLOCKS_PER_SEC;
-        printf("  %-8d %-20llu %-15d %lld ms\n", d, nodes, root_move_count, millis);
+        // TODO(bug 3): %llu is used for a uint64_t, which is unsigned long on 64-bit Linux (-Wformat warning);
+        // use PRIu64 from <inttypes.h>.
+        printf("  %-8d %-20llu %-15d %lld ms\n", depth, nodes, root_move_count, millis);
     }
     printf("------------------------------------------------------------\n");
 }

@@ -22,7 +22,8 @@ void generate_pseudo_legal_moves(GameState* state, MoveList* list);
 /* Returns true if the king of color `color` is in check. */
 bool is_king_in_check(GameState* state, int color);
 
-/* Checks pseudo-legality + not in check after the move. */
+/* Checks the squares and colours, then that the mover's king is not in check after the move.
+ * Does NOT check that the piece can move like that: only safe for generated moves (known issue 1). */
 bool is_legal(GameState* state, Move move);
 
 /* Keeps only the legal moves of the list. */

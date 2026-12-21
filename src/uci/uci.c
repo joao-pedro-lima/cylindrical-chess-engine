@@ -87,15 +87,17 @@ static void handle_position(const char* line) {
         while (*mv_ptr == ' ') mv_ptr++;
         char mv[6];
         while (sscanf(mv_ptr, "%5s", mv) == 1) {
-            Move c = string_to_move(mv);
-            // Play the move without checking legality to stay in sync
-            // even if the move comes from a cylindrical board
-            if (is_legal(&g_state, c))
-                make_move(&g_state, c);
+            Move move = string_to_move(mv);
+            // Both branches play the move, so the is_legal check changes nothing:
+            // every move from the GUI is played as is. (is_legal does not check the
+            // move's shape anyway, known issue 1, so wrap moves already pass it.)
+            if (is_legal(&g_state, move))
+                make_move(&g_state, move);
             else {
-                // Illegal move in classical chess (probably a wrap move):
-                // force it through to keep the boards in sync
-                make_move(&g_state, c);
+                // Rejected by is_legal (square off the board, empty square, opponent's piece,
+                // own piece on the target square, or own king left in check): played anyway
+                // TODO(bug 6): this forced make_move plays moves that cannot come from the position (e.g. from an empty square, or moving the opponent's piece), so the board silently goes out of sync with the GUI.
+                make_move(&g_state, move);
             }
             mv_ptr += strlen(mv);
             while (*mv_ptr == ' ') mv_ptr++;
@@ -110,6 +112,7 @@ static void handle_go(const char* line) {
 
     const char* tok;
     if (strstr(line, "infinite"))          infinite  = true;
+    // TODO(bug 9): `go depth N` is not clamped to MAX_DEPTH: with N > MAX_DEPTH, negamax_uci indexes lmr_table[depth] and info->killer_moves[depth] past the end of the arrays (out-of-bounds read and stack write).
     if ((tok = strstr(line, "depth")))     { depth = atoi(tok + 6); depth_forced = true; }
     if ((tok = strstr(line, "movetime")))  movetime  = atoi(tok + 9);
     if ((tok = strstr(line, "wtime")))     wtime     = atoi(tok + 6);
@@ -126,6 +129,7 @@ static void handle_go(const char* line) {
     } else if (depth_forced) {
         limit_ms = 0;
     } else if (movetime > 0) {
+        // TODO(bug 10): with movetime <= 50 the limit is <= 0, which the search reads as "no time limit", so `go movetime 50` searches up to MAX_DEPTH without stopping.
         limit_ms = movetime - 50;   // 50 ms margin for overhead
         depth     = MAX_DEPTH;
     } else {
@@ -138,6 +142,7 @@ static void handle_go(const char* line) {
             if (budget > time_left / 3) budget = time_left / 3;
             limit_ms = budget;
         } else {
+            // TODO(bug 11): a clock sent as 0 or negative (e.g. `wtime 0`, or below zero after lag) is treated like a missing one, so the engine thinks for 3 s exactly when it has no time left.
             limit_ms = 3000;
         }
         depth = MAX_DEPTH;
@@ -155,6 +160,7 @@ static void handle_go(const char* line) {
 }
 
 static void handle_stop(void) {
+    // TODO(bug 8): the search runs in this same thread and never reads stdin, so "stop" (and "quit") is only read after uci_search has returned: `go infinite` runs until depth MAX_DEPTH (in practice forever) and `go depth N` cannot be interrupted. Here g_stop is set when no search is running (uci_search clears it at the next `go`).
     g_stop = true;
 }
 
@@ -175,7 +181,8 @@ void uci_loop(void) {
         else if (strncmp(line, "setoption", 9) == 0) handle_setoption(line);
         else if (strcmp(line, "quit")          == 0) break;
         else if (strncmp(line, "ismate", 6) == 0) {
-            // Replies "mate 1" or "mate 0"
+            // Non-standard (tools/simulate_match.py): "mate 1" = checkmate,
+            // "mate 0" = stalemate, "mate -1" = the game goes on
             MoveList list;
             generate_pseudo_legal_moves(&g_state, &list);
             filter_legal_moves(&g_state, &list);
@@ -189,10 +196,10 @@ void uci_loop(void) {
             fflush(stdout);
         }
         else if (strncmp(line, "islegal ", 8) == 0) {   
-            // Checks whether a move is legal under the current variant's rules
-            // "islegal e2e4" → "legal 1" or "legal 0"
-            Move c = string_to_move(line + 8);
-            printf("legal %d\n", is_legal(&g_state, c) ? 1 : 0);
+            // Non-standard (tools/simulate_match.py): "islegal e2e4" -> "legal 1" or "legal 0".
+            // is_legal only checks colors and king safety, not how the piece moves (known issue 1).
+            Move move = string_to_move(line + 8);
+            printf("legal %d\n", is_legal(&g_state, move) ? 1 : 0);
             fflush(stdout);
         }
     }
