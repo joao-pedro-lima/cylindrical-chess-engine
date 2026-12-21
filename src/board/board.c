@@ -106,6 +106,13 @@ void print_board(const GameState* state) {
  * unmake_move restores the state exactly (no copy of the whole board).
  * The Zobrist hash is updated incrementally (XOR on each change).
  * ----------------------------------------------------------------------- */
+// Zobrist key of `piece` on `sq`, or 0 for an empty square (XOR with 0 changes nothing).
+// Every piece lookup in make_move goes through it, so none can index zobrist_pieces with
+// the -1 that piece_index returns for an empty square (known issue 2).
+static uint64_t piece_key(char piece, int sq) {
+    int idx = piece_index(piece);
+    return (idx >= 0) ? zobrist_pieces[idx][sq] : 0;
+}
 
 Undo make_move(GameState* state, Move move) {
     Undo undo;
@@ -140,12 +147,11 @@ Undo make_move(GameState* state, Move move) {
     if (state->castle_black_queenside) new_hash ^= zobrist_castling[3];
     if (state->en_passant_sq != -1) new_hash ^= zobrist_en_passant[COL_OF(state->en_passant_sq)];
     // Remove the piece from its origin square
-    new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.from];
+    new_hash ^= piece_key(moved_piece, move.from);
 
     // Capture
     if (undo.captured_piece != EMPTY) {
-        int capture_idx = piece_index(undo.captured_piece);
-        if (capture_idx >= 0) new_hash ^= zobrist_pieces[capture_idx][move.to];
+        new_hash ^= piece_key(undo.captured_piece, move.to);
         state->material_score -= piece_value(undo.captured_piece);
     }
 
@@ -158,21 +164,21 @@ Undo make_move(GameState* state, Move move) {
         int pawn_sq  = move.to + ((moved_piece == 'P') ? 8 : -8);
         char captured_pawn = state->board[pawn_sq];
         undo.ep_captured_pawn_sq = pawn_sq;
-        new_hash ^= zobrist_pieces[piece_index(captured_pawn)][pawn_sq];
+        new_hash ^= piece_key(captured_pawn, pawn_sq);
         state->material_score -= piece_value(captured_pawn);
         state->board[pawn_sq] = EMPTY;
     }
 
     // Place the piece on the destination square
-    new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.to];
+    new_hash ^= piece_key(moved_piece, move.to);
 
     char final_piece = moved_piece;
     if (move.promotion) {
         final_piece = (piece_color(moved_piece) == 0)
                        ? to_upper(move.promotion)
                        : to_lower(move.promotion);
-        new_hash ^= zobrist_pieces[piece_index(moved_piece)][move.to];
-        new_hash ^= zobrist_pieces[piece_index(final_piece)][move.to];
+        new_hash ^= piece_key(moved_piece, move.to);
+        new_hash ^= piece_key(final_piece, move.to);
         state->material_score += piece_value(final_piece) - piece_value(moved_piece);
     }
 
@@ -207,8 +213,8 @@ Undo make_move(GameState* state, Move move) {
     }
     if (undo.castle_rook_from != -1) {
         undo.castle_rook_piece = state->board[undo.castle_rook_from];
-        new_hash ^= zobrist_pieces[piece_index(undo.castle_rook_piece)][undo.castle_rook_from];
-        new_hash ^= zobrist_pieces[piece_index(undo.castle_rook_piece)][undo.castle_rook_to];
+        new_hash ^= piece_key(undo.castle_rook_piece, undo.castle_rook_from);
+        new_hash ^= piece_key(undo.castle_rook_piece, undo.castle_rook_to);
         state->board[undo.castle_rook_to] = undo.castle_rook_piece;
         state->board[undo.castle_rook_from]         = EMPTY;
     }
